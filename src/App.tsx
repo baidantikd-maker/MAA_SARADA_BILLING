@@ -4,7 +4,7 @@ import { BarChart3, Building2, FileText, LayoutDashboard, Plus, Settings, Trash2
 import * as XLSX from 'xlsx'
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
-import type { Session, SupabaseClient } from '@supabase/supabase-js'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { isSupabaseConfigured, supabase } from './supabase'
 import type { BillingData, Company, Entry } from './types'
 
@@ -25,29 +25,9 @@ const monthLabel = (m: string) => m ? new Date(`${m}-01`).toLocaleDateString('en
 const uid = () => crypto.randomUUID()
 
 export default function App() {
-  const [session, setSession] = useState<Session | null>(null)
-  const [authLoading, setAuthLoading] = useState(true)
   const client = supabase
-
-  useEffect(() => {
-    if (!client) return
-    let active = true
-    client.auth.getSession().then(({ data: result }) => {
-      if (!active) return
-      setSession(result.session)
-      setAuthLoading(false)
-    })
-    const { data: { subscription } } = client.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession)
-      setAuthLoading(false)
-    })
-    return () => { active = false; subscription.unsubscribe() }
-  }, [client])
-
   if (!isSupabaseConfigured || !client) return <SupabaseConfiguration />
-  if (authLoading) return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">MS</div><h1>Connecting to billing</h1><p>Checking your secure Supabase session…</p></div></div>
-  if (!session) return <AuthPage client={client}/>
-  return <BillingWorkspace key={session.user.id} client={client} userId={session.user.id}/>
+  return <BillingWorkspace client={client}/>
 }
 
 function SupabaseConfiguration() {
@@ -58,54 +38,17 @@ function SupabaseConfiguration() {
   </div></div>
 }
 
-function AuthPage({ client }: { client: SupabaseClient }) {
-  const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-in')
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState('')
-  const [error, setError] = useState('')
-
-  async function submit(event: React.FormEvent) {
-    event.preventDefault()
-    setBusy(true); setMessage(''); setError('')
-    const result = mode === 'sign-in'
-      ? await client.auth.signInWithPassword({ email: email.trim(), password })
-      : await client.auth.signUp({ email: email.trim(), password })
-    setBusy(false)
-    if (result.error) { setError(result.error.message); return }
-    if (mode === 'sign-up' && !result.data.session) setMessage('Account created. Check your email to confirm the address, then sign in.')
-  }
-
-  return <div className="auth-screen"><div className="auth-card">
-    <div className="brand-mark">MS</div><div className="eyebrow">Maa Sarada International</div>
-    <h1>{mode === 'sign-in' ? 'Sign in to billing' : 'Create your billing account'}</h1>
-    <p>Your bills and company records are stored in your private Supabase workspace.</p>
-    <form className="auth-form" onSubmit={submit}>
-      <Field label="Email"><input type="email" required autoComplete="email" value={email} onChange={e => setEmail(e.target.value)}/></Field>
-      <Field label="Password"><input type="password" required minLength={6} autoComplete={mode === 'sign-in' ? 'current-password' : 'new-password'} value={password} onChange={e => setPassword(e.target.value)}/></Field>
-      {error && <p className="auth-error">{error}</p>}{message && <p className="auth-message">{message}</p>}
-      <button className="btn primary auth-submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'sign-in' ? 'Sign in' : 'Create account'}</button>
-    </form>
-    <button className="auth-switch" onClick={() => { setMode(mode === 'sign-in' ? 'sign-up' : 'sign-in'); setError(''); setMessage('') }}>
-      {mode === 'sign-in' ? 'New to the app? Create an account' : 'Already have an account? Sign in'}
-    </button>
-  </div></div>
-}
-
-function BillingWorkspace({ client, userId }: { client: SupabaseClient; userId: string }) {
+function BillingWorkspace({ client }: { client: SupabaseClient }) {
   const [data, setData] = useState<BillingData>(defaultData)
   const [workspaceReady, setWorkspaceReady] = useState(false)
-  const [localDataAvailable, setLocalDataAvailable] = useState(false)
   const [workspaceError, setWorkspaceError] = useState('')
   const [syncStatus, setSyncStatus] = useState('Loading cloud data…')
-  const [startingWorkspace, setStartingWorkspace] = useState(false)
 
   useEffect(() => {
     let active = true
     async function loadCloudData() {
       setSyncStatus('Loading cloud data…')
-      const { data: record, error } = await client.from('billing_data').select('data').eq('user_id', userId).maybeSingle()
+      const { data: record, error } = await client.from('billing_workspace').select('data').eq('id', 'main').maybeSingle()
       if (!active) return
       if (error) { setWorkspaceError(error.message); setSyncStatus('Cloud connection failed'); return }
       if (record?.data) {
@@ -114,42 +57,29 @@ function BillingWorkspace({ client, userId }: { client: SupabaseClient; userId: 
         setSyncStatus('Connected to Supabase')
         return
       }
-      setLocalDataAvailable(Boolean(localStorage.getItem(STORAGE_KEY)))
-      setSyncStatus('Choose a workspace')
+      const localData = localStorage.getItem(STORAGE_KEY) ? loadData() : defaultData
+      setData(localData)
+      setWorkspaceReady(true)
+      setSyncStatus('Preparing Supabase workspace…')
     }
     void loadCloudData()
     return () => { active = false }
-  }, [client, userId])
+  }, [client])
 
   useEffect(() => {
     if (!workspaceReady) return
     const timer = window.setTimeout(async () => {
       setSyncStatus('Saving to Supabase…')
-      const { error } = await client.from('billing_data').upsert({ user_id: userId, data, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+      const { error } = await client.from('billing_workspace').upsert({ id: 'main', data, updated_at: new Date().toISOString() }, { onConflict: 'id' })
       if (error) { setSyncStatus('Cloud save failed'); setWorkspaceError(error.message); return }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
       setWorkspaceError('')
       setSyncStatus('Saved to Supabase')
     }, 500)
     return () => window.clearTimeout(timer)
-  }, [client, data, userId, workspaceReady])
+  }, [client, data, workspaceReady])
 
-  async function chooseWorkspace(initialData: BillingData) {
-    setStartingWorkspace(true); setWorkspaceError('')
-    const { error } = await client.from('billing_data').upsert({ user_id: userId, data: initialData, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
-    setStartingWorkspace(false)
-    if (error) { setWorkspaceError(error.message); return }
-    setData(initialData)
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(initialData))
-    setWorkspaceReady(true)
-    setSyncStatus('Saved to Supabase')
-  }
-
-  if (workspaceError && !workspaceReady) return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">MS</div><h1>Could not load cloud data</h1><p className="auth-error">{workspaceError}</p><p>Check that <code>supabase/schema.sql</code> has been run and the project keys in <code>.env.local</code> are correct.</p><button className="btn" onClick={() => void client.auth.signOut()}>Sign out</button></div></div>
-  if (!workspaceReady) return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">MS</div><h1>Set up your cloud workspace</h1><p>{localDataAvailable ? 'Existing billing data was found in this browser. Import it into this account or start with an empty workspace.' : 'Create your private billing record in Supabase to get started.'}</p>
-    {workspaceError && <p className="auth-error">{workspaceError}</p>}
-    <div className="workspace-choice-actions">{localDataAvailable && <button className="btn primary" disabled={startingWorkspace} onClick={() => void chooseWorkspace(loadData())}>Import this browser’s data</button>}<button className={localDataAvailable ? 'btn' : 'btn primary'} disabled={startingWorkspace} onClick={() => void chooseWorkspace(defaultData)}>{startingWorkspace ? 'Setting up…' : localDataAvailable ? 'Start with empty data' : 'Create workspace'}</button></div>
-  </div></div>
+  if (workspaceError && !workspaceReady) return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">MS</div><h1>Could not load cloud data</h1><p className="auth-error">{workspaceError}</p><p>Check that <code>supabase/schema.sql</code> has been run and the project keys in <code>.env.local</code> are correct.</p><button className="btn primary" onClick={() => window.location.reload()}>Try again</button></div></div>
+  if (!workspaceReady) return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">MS</div><h1>Loading bills</h1><p>Connecting to your Supabase database…</p></div></div>
 
   return (
     <div className="app-shell">
@@ -165,7 +95,7 @@ function BillingWorkspace({ client, userId }: { client: SupabaseClient; userId: 
         </nav>
       </aside>
       <div className="workspace">
-        <header className="topbar"><span>Workspace&nbsp;&nbsp;/&nbsp;&nbsp;</span><b>{locationName(window.location.pathname)}</b><span className="saved">● {syncStatus}</span><button className="btn cloud-sign-out" onClick={() => void client.auth.signOut()}>Sign out</button></header>
+        <header className="topbar"><span>Workspace&nbsp;&nbsp;/&nbsp;&nbsp;</span><b>{locationName(window.location.pathname)}</b><span className="saved">● {syncStatus}</span></header>
         {workspaceError && <div className="cloud-error">Could not save the latest change to Supabase: {workspaceError}</div>}
         <main className="content">
           <Routes>

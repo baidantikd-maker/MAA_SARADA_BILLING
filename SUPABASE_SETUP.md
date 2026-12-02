@@ -1,6 +1,6 @@
 # Supabase setup
 
-The app stores one private JSONB billing record per signed-in user in Supabase. Row Level Security policies in `supabase/schema.sql` restrict each account to its own record.
+The app stores all companies, entries, invoices, and numbering settings in one shared JSONB record in Supabase. The app opens directly without a sign-in screen.
 
 ## Connect the app
 
@@ -15,11 +15,13 @@ The app stores one private JSONB billing record per signed-in user in Supabase. 
    ```
 
 5. Restart the development server with `npm run dev`.
-6. In Supabase Auth URL Configuration, add `http://localhost:5173` to the allowed redirect URLs for local email confirmation. Add your deployed app URL when you deploy it.
-7. Create an account with the app's sign-up form. If email confirmation is enabled in Supabase Auth, confirm the email before signing in.
 
-## Import data already in this browser
+## Existing billing data
 
-When a new Supabase account has no cloud billing record but this browser has saved billing data, the app asks whether to import it or start with an empty workspace. The choice only copies data to the signed-in account; it does not delete the browser copy.
+The SQL copies the previous cloud record automatically when the old `billing_data` table has exactly one row. If it does not, the app uses this browser's saved `cbill` data to initialize the shared workspace. Keep a JSON backup from **Settings & backup** before switching the database setup.
 
-Each signed-in account has an isolated billing record. The app loads the cloud record at sign-in and saves changes back to it; simultaneous edits from multiple browsers are not merged, so use one active browser at a time. Multi-user roles and shared workspaces are not part of this setup.
+## Access model
+
+The SQL grants the public Supabase `anon` API role read and write access to the shared billing row. This means anyone who can reach the app and its public Supabase project can view, add, edit, or delete its billing data. Use this setup only if that public shared access is acceptable for your deployment. Never put a Supabase service-role or secret key in the browser app.
+
+The app stores all browser users' changes in the same shared row. Simultaneous edits from multiple browsers are not merged, so use one active browser at a time. If the previous per-user table has exactly one row, the SQL copies it to the shared workspace. Otherwise, if this browser has old local billing data, the app seeds the shared row from that data when the row is first created.
