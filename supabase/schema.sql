@@ -192,9 +192,9 @@ declare
   bill_key_value text;
   invoice_value text;
 begin
-  delete from public.bill_entries;
-  delete from public.bill_records;
-  delete from public.billing_companies;
+  delete from public.bill_entries where entry_id is not null;
+  delete from public.bill_records where bill_key is not null;
+  delete from public.billing_companies where company_id is not null;
 
   for company in
     select value from jsonb_array_elements(coalesce(new.data->'companies', '[]'::jsonb))
