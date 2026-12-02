@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom'
-import { BarChart3, Building2, FileText, LayoutDashboard, Plus, Settings, Trash2, Upload, Download, Printer, Search, X } from 'lucide-react'
+import { BarChart3, Building2, FileText, LayoutDashboard, Plus, Settings, Trash2, Upload, Download, Printer, Search, X, Pencil } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
+import type { Session, SupabaseClient } from '@supabase/supabase-js'
+import { isSupabaseConfigured, supabase } from './supabase'
 import type { BillingData, Company, Entry } from './types'
 
 const STORAGE_KEY = 'cbill'
@@ -23,8 +25,131 @@ const monthLabel = (m: string) => m ? new Date(`${m}-01`).toLocaleDateString('en
 const uid = () => crypto.randomUUID()
 
 export default function App() {
-  const [data, setData] = useState<BillingData>(loadData)
-  useEffect(() => localStorage.setItem(STORAGE_KEY, JSON.stringify(data)), [data])
+  const [session, setSession] = useState<Session | null>(null)
+  const [authLoading, setAuthLoading] = useState(true)
+  const client = supabase
+
+  useEffect(() => {
+    if (!client) return
+    let active = true
+    client.auth.getSession().then(({ data: result }) => {
+      if (!active) return
+      setSession(result.session)
+      setAuthLoading(false)
+    })
+    const { data: { subscription } } = client.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession)
+      setAuthLoading(false)
+    })
+    return () => { active = false; subscription.unsubscribe() }
+  }, [client])
+
+  if (!isSupabaseConfigured || !client) return <SupabaseConfiguration />
+  if (authLoading) return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">MS</div><h1>Connecting to billing</h1><p>Checking your secure Supabase session…</p></div></div>
+  if (!session) return <AuthPage client={client}/>
+  return <BillingWorkspace key={session.user.id} client={client} userId={session.user.id}/>
+}
+
+function SupabaseConfiguration() {
+  return <div className="auth-screen"><div className="auth-card">
+    <div className="brand-mark">MS</div><div className="eyebrow">One-time setup</div><h1>Connect Supabase</h1>
+    <p>Add your Supabase project URL and public key to <code>.env.local</code>, run the SQL in <code>supabase/schema.sql</code>, then restart the app.</p>
+    <a className="btn primary" href="/SUPABASE_SETUP.md" target="_blank" rel="noreferrer">Open setup instructions</a>
+  </div></div>
+}
+
+function AuthPage({ client }: { client: SupabaseClient }) {
+  const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-in')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault()
+    setBusy(true); setMessage(''); setError('')
+    const result = mode === 'sign-in'
+      ? await client.auth.signInWithPassword({ email: email.trim(), password })
+      : await client.auth.signUp({ email: email.trim(), password })
+    setBusy(false)
+    if (result.error) { setError(result.error.message); return }
+    if (mode === 'sign-up' && !result.data.session) setMessage('Account created. Check your email to confirm the address, then sign in.')
+  }
+
+  return <div className="auth-screen"><div className="auth-card">
+    <div className="brand-mark">MS</div><div className="eyebrow">Maa Sarada International</div>
+    <h1>{mode === 'sign-in' ? 'Sign in to billing' : 'Create your billing account'}</h1>
+    <p>Your bills and company records are stored in your private Supabase workspace.</p>
+    <form className="auth-form" onSubmit={submit}>
+      <Field label="Email"><input type="email" required autoComplete="email" value={email} onChange={e => setEmail(e.target.value)}/></Field>
+      <Field label="Password"><input type="password" required minLength={6} autoComplete={mode === 'sign-in' ? 'current-password' : 'new-password'} value={password} onChange={e => setPassword(e.target.value)}/></Field>
+      {error && <p className="auth-error">{error}</p>}{message && <p className="auth-message">{message}</p>}
+      <button className="btn primary auth-submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'sign-in' ? 'Sign in' : 'Create account'}</button>
+    </form>
+    <button className="auth-switch" onClick={() => { setMode(mode === 'sign-in' ? 'sign-up' : 'sign-in'); setError(''); setMessage('') }}>
+      {mode === 'sign-in' ? 'New to the app? Create an account' : 'Already have an account? Sign in'}
+    </button>
+  </div></div>
+}
+
+function BillingWorkspace({ client, userId }: { client: SupabaseClient; userId: string }) {
+  const [data, setData] = useState<BillingData>(defaultData)
+  const [workspaceReady, setWorkspaceReady] = useState(false)
+  const [localDataAvailable, setLocalDataAvailable] = useState(false)
+  const [workspaceError, setWorkspaceError] = useState('')
+  const [syncStatus, setSyncStatus] = useState('Loading cloud data…')
+  const [startingWorkspace, setStartingWorkspace] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    async function loadCloudData() {
+      setSyncStatus('Loading cloud data…')
+      const { data: record, error } = await client.from('billing_data').select('data').eq('user_id', userId).maybeSingle()
+      if (!active) return
+      if (error) { setWorkspaceError(error.message); setSyncStatus('Cloud connection failed'); return }
+      if (record?.data) {
+        setData({ ...defaultData, ...record.data } as BillingData)
+        setWorkspaceReady(true)
+        setSyncStatus('Connected to Supabase')
+        return
+      }
+      setLocalDataAvailable(Boolean(localStorage.getItem(STORAGE_KEY)))
+      setSyncStatus('Choose a workspace')
+    }
+    void loadCloudData()
+    return () => { active = false }
+  }, [client, userId])
+
+  useEffect(() => {
+    if (!workspaceReady) return
+    const timer = window.setTimeout(async () => {
+      setSyncStatus('Saving to Supabase…')
+      const { error } = await client.from('billing_data').upsert({ user_id: userId, data, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+      if (error) { setSyncStatus('Cloud save failed'); setWorkspaceError(error.message); return }
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
+      setWorkspaceError('')
+      setSyncStatus('Saved to Supabase')
+    }, 500)
+    return () => window.clearTimeout(timer)
+  }, [client, data, userId, workspaceReady])
+
+  async function chooseWorkspace(initialData: BillingData) {
+    setStartingWorkspace(true); setWorkspaceError('')
+    const { error } = await client.from('billing_data').upsert({ user_id: userId, data: initialData, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+    setStartingWorkspace(false)
+    if (error) { setWorkspaceError(error.message); return }
+    setData(initialData)
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(initialData))
+    setWorkspaceReady(true)
+    setSyncStatus('Saved to Supabase')
+  }
+
+  if (workspaceError && !workspaceReady) return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">MS</div><h1>Could not load cloud data</h1><p className="auth-error">{workspaceError}</p><p>Check that <code>supabase/schema.sql</code> has been run and the project keys in <code>.env.local</code> are correct.</p><button className="btn" onClick={() => void client.auth.signOut()}>Sign out</button></div></div>
+  if (!workspaceReady) return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">MS</div><h1>Set up your cloud workspace</h1><p>{localDataAvailable ? 'Existing billing data was found in this browser. Import it into this account or start with an empty workspace.' : 'Create your private billing record in Supabase to get started.'}</p>
+    {workspaceError && <p className="auth-error">{workspaceError}</p>}
+    <div className="workspace-choice-actions">{localDataAvailable && <button className="btn primary" disabled={startingWorkspace} onClick={() => void chooseWorkspace(loadData())}>Import this browser’s data</button>}<button className={localDataAvailable ? 'btn' : 'btn primary'} disabled={startingWorkspace} onClick={() => void chooseWorkspace(defaultData)}>{startingWorkspace ? 'Setting up…' : localDataAvailable ? 'Start with empty data' : 'Create workspace'}</button></div>
+  </div></div>
 
   return (
     <div className="app-shell">
@@ -40,7 +165,8 @@ export default function App() {
         </nav>
       </aside>
       <div className="workspace">
-        <header className="topbar"><span>Workspace&nbsp;&nbsp;/&nbsp;&nbsp;</span><b>{locationName(window.location.pathname)}</b><span className="saved">● Saved on this device</span></header>
+        <header className="topbar"><span>Workspace&nbsp;&nbsp;/&nbsp;&nbsp;</span><b>{locationName(window.location.pathname)}</b><span className="saved">● {syncStatus}</span><button className="btn cloud-sign-out" onClick={() => void client.auth.signOut()}>Sign out</button></header>
+        {workspaceError && <div className="cloud-error">Could not save the latest change to Supabase: {workspaceError}</div>}
         <main className="content">
           <Routes>
             <Route path="/" element={<Navigate to="/overview" replace/>}/>
@@ -94,11 +220,17 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
   const [message, setMessage] = useState('')
   const [manualEntry, setManualEntry] = useState({ cn: '', date: '', pieces: '1', weight: '', distance: '', amount: '', cargoType: '' })
   const [activeBillId, setActiveBillId] = useState('1')
+  const [editingEntry, setEditingEntry] = useState<Entry | null>(null)
+  const [deleteBillOpen, setDeleteBillOpen] = useState(false)
+  const [billNumberConfirmation, setBillNumberConfirmation] = useState('')
   const company = data.companies.find(c => c.id === companyId)
   const rows = data.entries.filter(e => e.co === companyId && e.month === month && (e.billId || '1') === activeBillId)
   const totals = useMemo(() => calculateTotals(rows, company), [rows, company])
   const invoiceKey = `${companyId}|${month}|${activeBillId}`
   const legacyInvoiceKey = `${companyId}|${month}`
+  const activeInvoice = activeBillId === '1'
+    ? (data.bills[legacyInvoiceKey] || data.bills[invoiceKey] || (rows.length ? `Bill ${activeBillId}` : ''))
+    : (data.bills[invoiceKey] || (rows.length ? `Bill ${activeBillId}` : ''))
 
   useEffect(() => setActiveBillId('1'), [companyId, month])
 
@@ -172,8 +304,42 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
     setMessage('Consignment saved.')
   }
 
-  function updateEntry(id: string, key: keyof Entry, value: string | number | boolean) {
-    setData(old => ({ ...old, entries: old.entries.map(e => e.id === id ? { ...e, [key]: typeof value === 'string' && ['amt','wt','distance','pcs'].includes(key) ? Number(value) || 0 : value } : e) }))
+  function saveEntryEdit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!editingEntry) return
+    const cn = editingEntry.cn.trim()
+    if (!cn || Number(editingEntry.amt) < 0) return
+    const duplicate = data.entries.some(e => e.id !== editingEntry.id && e.cn.trim().toLowerCase() === cn.toLowerCase())
+    if (duplicate && !confirm('This CN number already exists. Save the edited entry anyway?')) return
+    setData(old => ({ ...old, entries: old.entries.map(e => e.id === editingEntry.id ? { ...editingEntry, cn } : e) }))
+    setEditingEntry(null)
+    setMessage('Consignment updated.')
+  }
+
+  function deleteEntry(entry: Entry) {
+    if (!confirm(`Delete consignment ${entry.cn}? This cannot be undone.`)) return
+    setData(old => ({ ...old, entries: old.entries.filter(e => e.id !== entry.id) }))
+    setMessage(`Consignment ${entry.cn} deleted.`)
+  }
+
+  function deleteActiveBill(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!companyId || !activeInvoice || billNumberConfirmation.trim() !== activeInvoice) return
+    if (!confirm(`Permanently delete bill ${activeInvoice} and all ${rows.length} consignments in it? This cannot be undone.`)) return
+    setData(old => {
+      const bills = { ...old.bills }
+      delete bills[invoiceKey]
+      if (activeBillId === '1') delete bills[legacyInvoiceKey]
+      return {
+        ...old,
+        entries: old.entries.filter(e => !(e.co === companyId && e.month === month && (e.billId || '1') === activeBillId)),
+        bills,
+      }
+    })
+    setActiveBillId('1')
+    setDeleteBillOpen(false)
+    setBillNumberConfirmation('')
+    setMessage(`Bill ${activeInvoice} and its consignments were deleted.`)
   }
 
   async function importFile(file?: File) {
@@ -212,7 +378,8 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
       <Field label="Billing month"><input type="month" value={month} onChange={e => setMonth(e.target.value)}/></Field>
       <Field label="Bill"><select value={activeBillId} onChange={e => setActiveBillId(e.target.value)}>{billIds.map(id => <option key={id} value={id}>Bill {id}</option>)}</select></Field>
       <button type="button" className="btn" onClick={generateNewBill} disabled={!companyId}>＋ Generate another bill</button>
-      <span className="tag">{activeBillId === '1' ? (data.bills[legacyInvoiceKey] || data.bills[invoiceKey] || 'Invoice on first save') : (data.bills[invoiceKey] || 'Invoice on first save')}</span>
+      <span className="tag">{activeInvoice || 'Invoice on first save'}</span>
+      <button type="button" className="btn danger-btn" onClick={() => { setBillNumberConfirmation(''); setDeleteBillOpen(true) }} disabled={!activeInvoice}><Trash2 size={15}/>Delete bill</button>
     </div></section>
     <section className="card">
       <div className="head"><h2>New manual entry</h2></div>
@@ -225,16 +392,39 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
         <Field label="Select company"><select value={companyId} onChange={e => setCompanyId(e.target.value)}><option value="">Select company</option>{data.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
         <Field label="Amount *"><input required type="number" min="0" step="0.01" placeholder="0.00" value={manualEntry.amount} onChange={e => setManualEntry({...manualEntry, amount:e.target.value})}/></Field>
         <Field label="Cargo type"><input placeholder="Document / Parcel" value={manualEntry.cargoType} onChange={e => setManualEntry({...manualEntry, cargoType:e.target.value})}/></Field>
-        <Field label="Invoice number"><input readOnly value={activeBillId === '1' ? (data.bills[legacyInvoiceKey] || data.bills[invoiceKey] || 'Generated on save') : (data.bills[invoiceKey] || 'Generated on save')} className="readonly-field"/></Field>
+        <Field label="Invoice number"><input readOnly value={activeInvoice || 'Generated on save'} className="readonly-field"/></Field>
         <div className="manual-actions"><button type="submit" className="btn primary" disabled={!companyId}><Plus size={16}/>Save entry</button></div>
       </form>
       {message && <p className="import-message">{message}</p>}
     </section>
     <section className="card"><div className="head"><div><h2>Import consignments</h2><p className="subtitle compact">Excel or CSV · columns matched by header · duplicates skipped</p></div><label className="btn"><Upload size={16}/>Choose file<input type="file" accept=".xlsx,.xls,.csv" className="hide" onChange={e => void importFile(e.target.files?.[0])}/></label></div>{message && <p className="import-message">{message}</p>}</section>
-    <section className="card"><div className="head"><h2>Consignments · {rows.length}</h2></div><p className="subtitle compact">Click a value to edit inline</p>
-      {rows.length ? <div className="tablebox entry-table"><table><thead><tr><th>CN</th><th>Date</th><th>Distance km</th><th>Pieces</th><th>Weight kg</th><th>Type</th><th>Freight</th><th>POD</th><th></th></tr></thead><tbody>{rows.map(e => <tr key={e.id}>{(['cn','date','distance','pcs','wt','type','amt'] as (keyof Entry)[]).map(key => <td key={key}><input type={key==='date'?'date':(['pcs','wt','distance','amt'].includes(key)?'number':'text')} step="0.01" value={String(e[key] ?? '')} onChange={event => updateEntry(e.id,key,event.target.value)}/></td>)}<td><input type="checkbox" checked={e.pod} onChange={event => updateEntry(e.id,'pod',event.target.checked)}/></td><td><button className="icon-danger" title="Delete consignment" onClick={() => setData(old => ({ ...old, entries: old.entries.filter(x => x.id !== e.id) }))}><Trash2 size={15}/></button></td></tr>)}</tbody></table></div> : <div className="empty">No consignments for this company and month.</div>}
+    <section className="card"><div className="head"><h2>Consignments · {rows.length}</h2></div><p className="subtitle compact">Edit or delete an individual consignment.</p>
+      {rows.length ? <div className="tablebox entry-table"><table><thead><tr><th>CN</th><th>Date</th><th>Distance km</th><th>Pieces</th><th>Weight kg</th><th>Type</th><th>Freight</th><th>POD</th><th>Actions</th></tr></thead><tbody>{rows.map(e => <tr key={e.id}><td>{e.cn}</td><td>{dateLabel(e.date)}</td><td>{Number(e.distance || 0).toFixed(2)}</td><td>{e.pcs}</td><td>{Number(e.wt || 0).toFixed(2)}</td><td>{e.type || '—'}</td><td>{money(e.amt)}</td><td>{e.pod ? 'Yes' : 'No'}</td><td><div className="entry-row-actions"><button className="btn compact-btn" onClick={() => setEditingEntry({ ...e })}><Pencil size={14}/>Edit</button><button className="icon-danger" title={`Delete consignment ${e.cn}`} onClick={() => deleteEntry(e)}><Trash2 size={15}/></button></div></td></tr>)}</tbody></table></div> : <div className="empty">No consignments for this company and month.</div>}
       {rows.length > 0 && <div className="totals"><Summary label="Freight" value={totals.freight}/><Summary label="Fuel surcharge" value={totals.fuel}/><Summary label={company?.ig ? 'IGST' : 'CGST'} value={company?.ig ? totals.gst : totals.gst/2}/>{!company?.ig && <Summary label="SGST" value={totals.gst/2}/>}<Summary label="Grand total" value={totals.total} strong/></div>}
     </section>
+    {editingEntry && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setEditingEntry(null) }}><form className="modal" onSubmit={saveEntryEdit}>
+      <div className="modal-head"><h2>Edit consignment</h2><button type="button" className="icon-btn" onClick={() => setEditingEntry(null)}><X size={18}/></button></div>
+      <p className="subtitle compact">Update the entry details, then save your changes.</p>
+      <div className="form-grid">
+        <Field label="CN number *"><input required value={editingEntry.cn} onChange={e => setEditingEntry({ ...editingEntry, cn: e.target.value })}/></Field>
+        <Field label="Date"><input type="date" value={editingEntry.date} onChange={e => setEditingEntry({ ...editingEntry, date: e.target.value })}/></Field>
+        <Field label="Destination"><input value={editingEntry.loc || ''} onChange={e => setEditingEntry({ ...editingEntry, loc: e.target.value })}/></Field>
+        <Field label="Distance (km)"><input type="number" min="0" step="0.01" value={editingEntry.distance || 0} onChange={e => setEditingEntry({ ...editingEntry, distance: Number(e.target.value) || 0 })}/></Field>
+        <Field label="Pieces"><input type="number" min="1" step="1" value={editingEntry.pcs} onChange={e => setEditingEntry({ ...editingEntry, pcs: Number(e.target.value) || 1 })}/></Field>
+        <Field label="Weight (kg)"><input type="number" min="0" step="0.001" value={editingEntry.wt} onChange={e => setEditingEntry({ ...editingEntry, wt: Number(e.target.value) || 0 })}/></Field>
+        <Field label="Cargo type"><input value={editingEntry.type} onChange={e => setEditingEntry({ ...editingEntry, type: e.target.value })}/></Field>
+        <Field label="Freight amount"><input type="number" min="0" step="0.01" value={editingEntry.amt} onChange={e => setEditingEntry({ ...editingEntry, amt: Number(e.target.value) || 0 })}/></Field>
+        <Field label="POD received"><select value={editingEntry.pod ? 'yes' : 'no'} onChange={e => setEditingEntry({ ...editingEntry, pod: e.target.value === 'yes' })}><option value="no">No</option><option value="yes">Yes</option></select></Field>
+      </div>
+      <div className="modal-actions"><button type="button" className="btn" onClick={() => setEditingEntry(null)}>Cancel</button><button className="btn primary"><Pencil size={15}/>Save changes</button></div>
+    </form></div>}
+    {deleteBillOpen && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setDeleteBillOpen(false) }}><form className="modal delete-bill-modal" onSubmit={deleteActiveBill}>
+      <div className="modal-head"><h2>Delete bill</h2><button type="button" className="icon-btn" onClick={() => setDeleteBillOpen(false)}><X size={18}/></button></div>
+      <p className="subtitle">This removes the selected bill and all of its consignments for {company?.name}, {monthLabel(month)}. Enter the bill number to confirm.</p>
+      <div className="delete-bill-target"><span>Bill number</span><strong>{activeInvoice}</strong></div>
+      <Field label="Type the bill number to continue"><input required autoComplete="off" value={billNumberConfirmation} onChange={e => setBillNumberConfirmation(e.target.value)} placeholder={activeInvoice}/></Field>
+      <div className="modal-actions"><button type="button" className="btn" onClick={() => setDeleteBillOpen(false)}>Cancel</button><button className="btn danger-btn" disabled={billNumberConfirmation.trim() !== activeInvoice}><Trash2 size={15}/>Delete bill</button></div>
+    </form></div>}
   </>
 }
 
@@ -259,6 +449,68 @@ function calculateTotals(rows: Entry[], company?: Company) {
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) { return <div className="field"><label>{label}</label>{children}</div> }
 function Summary({ label, value, strong=false }: { label: string; value: number; strong?: boolean }) { return <div className={strong?'summary-row total-row':'summary-row'}><span>{label}</span><b>{money(value)}</b></div> }
+
+const BILL_BRANCH = 'M/S MAA SARADA INTERNATIONAL'
+const BILL_ADDRESS = 'ROOM NO. 7 , 109 LENIN SARANI KOLKATA 700 013'
+const BILL_PHONE = '2215-6922,2283-7578'
+const BILL_GSTIN = '19AFYPD7039M1ZL'
+const BILL_PAN = 'AFYPD7039M'
+
+function dateLabel(value: string) {
+  if (!value) return ''
+  const date = new Date(`${value}T00:00:00`)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('en-IN')
+}
+
+function billingDate(month: string) {
+  if (!month) return new Date().toLocaleDateString('en-IN')
+  const [year, monthNumber] = month.split('-').map(Number)
+  return new Date(year, monthNumber, 0).toLocaleDateString('en-IN')
+}
+
+function numberWords(value: number): string {
+  const ones = ['Zero','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten','Eleven','Twelve','Thirteen','Fourteen','Fifteen','Sixteen','Seventeen','Eighteen','Nineteen']
+  const tens = ['','','Twenty','Thirty','Forty','Fifty','Sixty','Seventy','Eighty','Ninety']
+  const underThousand = (n: number): string => {
+    if (n < 20) return ones[n]
+    if (n < 100) return `${tens[Math.floor(n / 10)]}${n % 10 ? ` ${ones[n % 10]}` : ''}`
+    return `${ones[Math.floor(n / 100)]} Hundred${n % 100 ? ` ${underThousand(n % 100)}` : ''}`
+  }
+  const chunk = (n: number): string => {
+    if (n < 1000) return underThousand(n)
+    if (n < 100000) return `${underThousand(Math.floor(n / 1000))} Thousand${n % 1000 ? ` ${underThousand(n % 1000)}` : ''}`
+    if (n < 10000000) return `${chunk(Math.floor(n / 100000))} Lakh${n % 100000 ? ` ${chunk(n % 100000)}` : ''}`
+    return `${chunk(Math.floor(n / 10000000))} Crore${n % 10000000 ? ` ${chunk(n % 10000000)}` : ''}`
+  }
+  return `${chunk(Math.max(0, Math.floor(value)))} Only`
+}
+
+function billHeader(pdf: jsPDF, company: Company, month: string, page: number, pageCount: number) {
+  const width = pdf.internal.pageSize.getWidth()
+  pdf.setTextColor(25, 35, 30)
+  pdf.setDrawColor(20, 35, 142)
+  pdf.setLineWidth(0.7)
+  pdf.setFont('times', 'bold'); pdf.setFontSize(14); pdf.text('D T D C', width / 2, 12, { align: 'center' })
+  if (pageCount) { pdf.setFont('helvetica', 'normal'); pdf.setFontSize(7); pdf.text(`Page ${page} of ${pageCount}`, width - 14, 10, { align: 'right' }) }
+  pdf.setFontSize(11); pdf.text('MAA SARADA INTERNATIONAL', width / 2, 19, { align: 'center' })
+  pdf.setFontSize(8); pdf.text('BILL FOR THE MONTH OF', width / 2 - 17, 26, { align: 'right' })
+  pdf.setFont('helvetica', 'bold'); pdf.text(monthLabel(month), width / 2 - 14, 26, { align: 'left' })
+  pdf.line(14, 30, width - 14, 30)
+  pdf.setFont('helvetica', 'normal'); pdf.setFontSize(7)
+  pdf.text(`BRANCH : ${BILL_BRANCH}`, 16, 35)
+  pdf.text(BILL_ADDRESS, 16, 39)
+  pdf.text(`PHONE : ${BILL_PHONE}`, 16, 43)
+  pdf.setFont('helvetica', 'bold'); pdf.text(`GSTIN - ${BILL_GSTIN}`, 16, 47)
+  pdf.setDrawColor(175, 175, 175); pdf.setLineWidth(0.25); pdf.line(105, 31, 105, 49)
+  pdf.setFont('helvetica', 'normal'); pdf.setFontSize(7); pdf.text("Buyer's Name", 108, 35)
+  pdf.setFont('helvetica', 'bold'); pdf.setFontSize(8); pdf.text(company.name || '', 108, 39)
+  pdf.setFont('helvetica', 'normal'); pdf.setFontSize(7)
+  const addressLines = pdf.splitTextToSize(company.addr || '', width - 125).slice(0, 2)
+  if (addressLines.length) pdf.text(addressLines, 108, 43)
+  const gstY = 43 + Math.max(0, addressLines.length - 1) * 3.2
+  pdf.setFont('helvetica', 'bold'); pdf.text(`GSTIN - ${company.gst || '—'}`, 108, gstY + 3)
+  pdf.setLineWidth(0.7); pdf.setDrawColor(20, 35, 142); pdf.line(14, 51, width - 14, 51)
+}
 
 function BillsPage({ data }: { data: BillingData }) {
   const [companyId, setCompanyId] = useState(data.companies[0]?.id || '')
@@ -286,11 +538,92 @@ function BillsPage({ data }: { data: BillingData }) {
     XLSX.writeFile(workbook, `${invoice.replaceAll('/','-')}.xlsx`)
   }
 
+  function downloadBillPdf() {
+    if (!company || !rows.length) return
+    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
+    const totals = calculateTotals(rows, company)
+    const roundedTotal = Math.round(totals.total)
+    const coin = roundedTotal - totals.total
+    autoTable(pdf, {
+      startY: 54,
+      margin: { top: 54, left: 14, right: 14, bottom: 14 },
+      head: [['SL', 'DATE', 'CONSIGN NO.', 'WEIGHT', 'DESTINATION', 'AMOUNT']],
+      body: rows.map((entry, index) => [String(index + 1), dateLabel(entry.date), entry.cn, Number(entry.wt || 0).toFixed(3), entry.loc || '', Number(entry.amt || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })]),
+      styles: { font: 'helvetica', fontSize: 7.5, cellPadding: 1.8, textColor: [30, 35, 32], lineColor: [210, 214, 210], lineWidth: 0.15 },
+      headStyles: { fillColor: [255, 255, 255], textColor: [20, 25, 23], fontStyle: 'bold', lineWidth: 0.55, lineColor: [20, 35, 142] },
+      columnStyles: { 0: { cellWidth: 10, halign: 'center' }, 1: { cellWidth: 24 }, 2: { cellWidth: 37 }, 3: { cellWidth: 19, halign: 'right' }, 4: { cellWidth: 'auto' }, 5: { cellWidth: 24, halign: 'right' } },
+      didDrawPage: (hook) => billHeader(pdf, company, month, hook.pageNumber, 0),
+    })
+
+    let y = (pdf as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 54
+    if (y > 218) {
+      pdf.addPage()
+      billHeader(pdf, company, month, pdf.getNumberOfPages(), 0)
+      y = 58
+    } else y += 8
+    const width = pdf.internal.pageSize.getWidth()
+    const left = 14
+    const right = width - 14
+    const taxSummary: [string, string][] = company.ig
+      ? [[`IGST @ ${Number(company.tax ?? 18).toFixed(2)}%`, totals.gst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })]]
+      : [
+          [`CGST @ ${Number(company.tax ?? 18) / 2}%`, (totals.gst / 2).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
+          [`SGST @ ${Number(company.tax ?? 18) / 2}%`, (totals.gst / 2).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
+        ]
+    const rowsSummary: [string, string][] = [
+      ['Invoice No.', invoice],
+      ['Date', billingDate(month)],
+      ['Total', totals.freight.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
+      [`Fuel Charges @ ${Number(company.fuel || 0).toFixed(2)}%`, totals.fuel.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
+      ...taxSummary,
+      ['HSN/SAC No. 9968 - Courier Service', `PAN No. ${BILL_PAN}`],
+      ['Coin', coin.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
+      [`Rupees ${numberWords(roundedTotal)}`, ''],
+      ['GRAND TOTAL', roundedTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
+    ]
+    autoTable(pdf, {
+      startY: y,
+      margin: { left, right: 14, top: 56, bottom: 14 },
+      body: rowsSummary,
+      theme: 'plain',
+      styles: { font: 'helvetica', fontSize: 8, cellPadding: 1.6, textColor: [25, 35, 30] },
+      columnStyles: { 0: { cellWidth: 88 }, 1: { cellWidth: 58, halign: 'right' } },
+      didParseCell: (hook) => {
+        if (hook.row.index === rowsSummary.length - 1) hook.cell.styles.fontStyle = 'bold'
+        if (hook.row.index === rowsSummary.length - 2) hook.cell.styles.fontStyle = 'italic'
+      },
+      didDrawPage: (hook) => billHeader(pdf, company, month, hook.pageNumber, 0),
+    })
+    const pageCount = pdf.getNumberOfPages()
+    for (let page = 1; page <= pageCount; page += 1) {
+      pdf.setPage(page)
+      pdf.setFont('helvetica', 'normal'); pdf.setFontSize(7); pdf.setTextColor(25, 35, 30)
+      pdf.text(`Page ${page} of ${pageCount}`, width - 14, 10, { align: 'right' })
+    }
+    pdf.save(`${invoice.replaceAll('/','-')}.pdf`)
+  }
+
   const visible = data.entries.filter(e => !search || e.cn.toLowerCase().includes(search.toLowerCase()) || data.companies.find(c => c.id === e.co)?.name.toLowerCase().includes(search.toLowerCase()))
   return <>
     <PageHead eyebrow="Invoice desk" title="Bills &amp; invoices" subtitle="Review totals and export or print a monthly bill."/>
-    <section className="card"><div className="row"><Field label="Company"><select value={companyId} onChange={e => { setCompanyId(e.target.value); setActiveBillId('1') }}><option value="">Select company</option>{data.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field><Field label="Billing month"><input type="month" value={month} onChange={e => { setMonth(e.target.value); setActiveBillId('1') }}/></Field><Field label="Bill"><select value={activeBillId} onChange={e => setActiveBillId(e.target.value)}>{billIds.map(id => <option key={id} value={id}>Bill {id}</option>)}</select></Field><div className="actions"><button className="btn" onClick={() => window.print()}><Printer size={16}/>Print / PDF</button><button className="btn primary" onClick={downloadXlsx} disabled={!rows.length}><Download size={16}/>Download xlsx</button></div></div></section>
-    {company && rows.length ? <article className="bill"><div className="bill-head"><div><h2>Maa Sarada International</h2><p>Desk to Desk Courier and Cargo Limited</p><p>Courier freight statement</p></div><div className="bill-right"><b>{invoice}</b><span>Billing period: {monthLabel(month)}</span><span>Invoice date: {new Date().toLocaleDateString('en-IN')}</span></div></div><div className="bill-to"><b>Bill to: {company.name}</b><br/>{company.addr || ''}<br/>GSTIN: {company.gst || '—'}</div><div className="tablebox"><table><thead><tr><th>#</th><th>CN no.</th><th>Booking date</th><th>Destination</th><th>Pieces</th><th>Weight</th><th>Type</th><th>Freight</th></tr></thead><tbody>{rows.map((e,i)=><tr key={e.id}><td>{i+1}</td><td>{e.cn}</td><td>{e.date}</td><td>{e.loc}</td><td>{e.pcs}</td><td>{e.wt}</td><td>{e.type}</td><td className="right">{e.amt.toFixed(2)}</td></tr>)}</tbody></table></div><div className="totals bill-totals"><Summary label="Freight" value={totals.freight}/><Summary label="Fuel surcharge" value={totals.fuel}/><Summary label={company.ig?'IGST':'CGST'} value={company.ig?totals.gst:totals.gst/2}/>{!company.ig&&<Summary label="SGST" value={totals.gst/2}/>}<Summary label="Grand total" value={totals.total} strong/></div></article> : <section className="card"><div className="empty">Select a company and month with consignments to preview the bill.</div></section>}
+    <section className="card"><div className="row"><Field label="Company"><select value={companyId} onChange={e => { setCompanyId(e.target.value); setActiveBillId('1') }}><option value="">Select company</option>{data.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field><Field label="Billing month"><input type="month" value={month} onChange={e => { setMonth(e.target.value); setActiveBillId('1') }}/></Field><Field label="Bill"><select value={activeBillId} onChange={e => setActiveBillId(e.target.value)}>{billIds.map(id => <option key={id} value={id}>Bill {id}</option>)}</select></Field><div className="actions bill-actions"><button className="btn" onClick={() => window.print()}><Printer size={16}/>Print</button><button className="btn primary" onClick={downloadBillPdf} disabled={!rows.length}><Download size={16}/>Download bill PDF</button><button className="btn" onClick={downloadXlsx} disabled={!rows.length}><Download size={16}/>Download xlsx</button></div></div></section>
+    {company && rows.length ? <article className="bill">
+      <div className="bill-page-heading"><b>D T D C</b><span>MAA SARADA INTERNATIONAL</span><div>BILL FOR THE MONTH OF <strong>{monthLabel(month)}</strong></div></div>
+      <div className="bill-parties"><section className="bill-branch"><b>BRANCH : {BILL_BRANCH}</b><span>{BILL_ADDRESS}</span><span>PHONE : {BILL_PHONE}</span><strong>GSTIN - {BILL_GSTIN}</strong></section><section className="bill-buyer"><span>Buyer's Name</span><b>{company.name}</b><span>{company.addr}</span><strong>GSTIN - {company.gst || '—'}</strong></section></div>
+      <div className="bill-table-wrap"><table className="bill-table"><thead><tr><th>SL</th><th>DATE</th><th>CONSIGN NO.</th><th>WEIGHT</th><th>DESTINATION</th><th>AMOUNT</th></tr></thead><tbody>{rows.map((e,i)=><tr key={e.id}><td>{i+1}</td><td>{dateLabel(e.date)}</td><td>{e.cn}</td><td>{Number(e.wt || 0).toFixed(3)}</td><td>{e.loc || ''}</td><td>{Number(e.amt || 0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})}</td></tr>)}</tbody></table></div>
+      <div className="bill-summary">
+        <div className="bill-summary-meta"><span>Invoice No. <b>{invoice}</b></span><span>Date <b>{billingDate(month)}</b></span><span>HSN/SAC No. 9968 - Courier Service</span><span>PAN No. {BILL_PAN}</span></div>
+        <div className="bill-summary-values">
+          <span>Total <b>{money(totals.freight)}</b></span>
+          <span>Fuel Charges @ {Number(company.fuel || 0).toFixed(2)}% <b>{money(totals.fuel)}</b></span>
+          {company.ig ? <span>IGST @ {Number(company.tax ?? 18).toFixed(2)}% <b>{money(totals.gst)}</b></span> : <><span>CGST @ {Number(company.tax ?? 18)/2}% <b>{money(totals.gst/2)}</b></span><span>SGST @ {Number(company.tax ?? 18)/2}% <b>{money(totals.gst/2)}</b></span></>}
+          <span>Coin <b>{money(Math.round(totals.total)-totals.total)}</b></span>
+          <span className="bill-words">Rupees {numberWords(Math.round(totals.total))}</span>
+          <strong>GRAND TOTAL <b>{money(Math.round(totals.total))}</b></strong>
+        </div>
+      </div>
+      <div className="bill-foot"><span>Checked by __________________</span><span>E. &amp; O. E</span><p>* All payment should be made by a/c payee drawn in favour of<br/><b>{BILL_BRANCH}</b></p></div>
+    </article> : <section className="card"><div className="empty">Select a company and month with consignments to preview the bill.</div></section>}
   </>
 }
 
