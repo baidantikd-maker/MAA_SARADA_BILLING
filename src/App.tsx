@@ -560,6 +560,11 @@ function BillsPage({ data }: { data: BillingData }) {
 function CompaniesPage({ data, setData }: { data: BillingData; setData: React.Dispatch<React.SetStateAction<BillingData>> }) {
   const [editing, setEditing] = useState<Company | null>(null)
   const [showModal, setShowModal] = useState(false)
+  const [bulkRows, setBulkRows] = useState<Array<Omit<Company, 'id' | 'ig' | 'fuel' | 'tax'>>>([])
+  const [bulkIg, setBulkIg] = useState(false)
+  const [bulkFuelEnabled, setBulkFuelEnabled] = useState(false)
+  const [bulkFuel, setBulkFuel] = useState(0)
+  const [bulkMessage, setBulkMessage] = useState('')
   function open(company?: Company) { setEditing(company ? { ...company } : { id:'',code:'',name:'',addr:'',gst:'',phone:'',fuel:0,tax:18,ig:false }); setShowModal(true) }
   function save(event: React.FormEvent) {
     event.preventDefault(); if (!editing) return
@@ -571,7 +576,67 @@ function CompaniesPage({ data, setData }: { data: BillingData; setData: React.Di
     if (!confirm(`Delete ${company.name} and all its bill entries?`)) return
     setData(old => ({ ...old, companies:old.companies.filter(c=>c.id!==company.id), entries:old.entries.filter(e=>e.co!==company.id), bills:Object.fromEntries(Object.entries(old.bills).filter(([key])=>!key.startsWith(company.id+'|'))) }))
   }
-  return <><PageHead eyebrow="Party master" title="Companies" subtitle="Register and maintain credit company accounts." action={<button className="btn primary" onClick={()=>open()}><Plus size={16}/>Register company</button>}/><section className="card">{data.companies.length?<div className="company-grid">{data.companies.map(c=><article className="company-card" key={c.id}><div className="company-top"><div className="company-mark">{c.name.slice(0,1).toUpperCase()}</div><div><h3>{c.name}</h3><span>{c.code || 'No customer code'}</span></div></div><p>{c.addr || 'No address'}<br/>GSTIN: {c.gst || '—'}<br/>Phone: {c.phone || '—'}</p><div className="company-actions"><button className="btn" onClick={()=>open(c)}>Edit</button><button className="icon-danger" title="Delete company" onClick={()=>remove(c)}><Trash2 size={16}/></button></div></article>)}</div>:<div className="empty">No companies registered yet.</div>}</section>{showModal&&editing&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowModal(false)}}><form className="modal" onSubmit={save}><div className="modal-head"><h2>{editing.id?'Edit company':'Register company'}</h2><button type="button" className="icon-btn" onClick={()=>setShowModal(false)}><X size={18}/></button></div><p className="subtitle compact">Company details appear on the bill.</p><div className="form-grid"><Field label="Customer code"><input value={editing.code} onChange={e=>setEditing({...editing,code:e.target.value})}/></Field><Field label="Company name *"><input required value={editing.name} onChange={e=>setEditing({...editing,name:e.target.value})}/></Field><Field label="Address"><input value={editing.addr} onChange={e=>setEditing({...editing,addr:e.target.value})}/></Field><Field label="GST number"><input value={editing.gst} onChange={e=>setEditing({...editing,gst:e.target.value})}/></Field><Field label="Fuel surcharge %"><input type="number" step="0.01" value={editing.fuel} onChange={e=>setEditing({...editing,fuel:Number(e.target.value)})}/></Field><Field label="GST %"><input type="number" step="0.01" value={editing.tax} onChange={e=>setEditing({...editing,tax:Number(e.target.value)})}/></Field><Field label="Tax type"><select value={editing.ig?'true':'false'} onChange={e=>setEditing({...editing,ig:e.target.value==='true'})}><option value="false">CGST + SGST</option><option value="true">IGST</option></select></Field></div><div className="modal-actions"><button type="button" className="btn" onClick={()=>setShowModal(false)}>Cancel</button><button className="btn primary">Save company</button></div></form></div>}</>
+  async function readCompaniesFile(file?: File) {
+    if (!file) return
+    try {
+      const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' })
+      const sheet = workbook.Sheets[workbook.SheetNames[0]]
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' })
+      if (rows.length < 2) { setBulkRows([]); setBulkMessage('The CSV needs a header row and at least one company.'); return }
+      const key = (value: unknown) => String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '')
+      const headers = rows[0].map(key)
+      const column = (...names: string[]) => headers.findIndex(header => names.includes(header))
+      const nameCol = column('companyname', 'name', 'customername')
+      if (nameCol < 0) { setBulkRows([]); setBulkMessage('Add a Company name column to the CSV and upload it again.'); return }
+      const codeCol = column('customercode', 'code', 'customercode')
+      const addressCol = column('address', 'addr')
+      const gstCol = column('gstnumber', 'gstin', 'gst')
+      const imported = rows.slice(1).map(row => ({
+        code: String(row[codeCol] ?? '').trim(), name: String(row[nameCol] ?? '').trim(),
+        addr: String(row[addressCol] ?? '').trim(), gst: String(row[gstCol] ?? '').trim(), phone: '',
+      })).filter(company => company.name)
+      setBulkRows(imported)
+      setBulkMessage(imported.length ? `${imported.length} companies ready to review.` : 'No company names found in the CSV.')
+    } catch {
+      setBulkRows([])
+      setBulkMessage('Could not read that file. Please upload a valid CSV.')
+    }
+  }
+  function saveBulkCompanies() {
+    if (!bulkRows.length) return
+    const known = new Set(data.companies.flatMap(company => [company.name.trim().toLowerCase(), company.code.trim().toLowerCase()].filter(Boolean)))
+    const additions: Company[] = []
+    bulkRows.forEach(row => {
+      const nameKey = row.name.trim().toLowerCase()
+      const codeKey = row.code.trim().toLowerCase()
+      if (known.has(nameKey) || (codeKey && known.has(codeKey))) return
+      known.add(nameKey)
+      if (codeKey) known.add(codeKey)
+      additions.push({ ...row, id: uid(), ig: bulkIg, fuel: bulkFuelEnabled ? Number(bulkFuel) || 0 : 0, tax: 18 })
+    })
+    setData(old => ({ ...old, companies: [...old.companies, ...additions] }))
+    setBulkRows([])
+    setBulkMessage(`${additions.length} companies saved${additions.length < bulkRows.length ? `; ${bulkRows.length - additions.length} duplicate${bulkRows.length - additions.length === 1 ? '' : 's'} skipped` : ''}.`)
+  }
+  return <>
+    <PageHead eyebrow="Party master" title="Companies" subtitle="Register and maintain credit company accounts." action={<button className="btn primary" onClick={()=>open()}><Plus size={16}/>Register company</button>}/>
+    <section className="card">
+      <div className="head"><div><h2>Register companies in bulk</h2><p className="subtitle">Upload a CSV with company details, review the tax and fuel settings, then save the list.</p></div><label className="btn"><Upload size={15}/>Upload CSV<input hidden type="file" accept=".csv,text/csv" onChange={e=>{void readCompaniesFile(e.target.files?.[0]);e.currentTarget.value=''}}/></label></div>
+      <p className="setting-preview">CSV columns: Company name (required), Customer code, Address, GST number. Existing companies with the same name or code are skipped.</p>
+      {bulkMessage && <p className="setting-preview" role="status">{bulkMessage}</p>}
+      {bulkRows.length > 0 && <>
+        <div className="form-grid" style={{marginTop:16}}>
+          <Field label="Tax type"><select value={bulkIg ? 'igst' : 'split'} onChange={e=>setBulkIg(e.target.value==='igst')}><option value="split">CGST + SGST</option><option value="igst">IGST</option></select></Field>
+          <Field label="Fuel surcharge"><select value={bulkFuelEnabled ? 'yes' : 'no'} onChange={e=>setBulkFuelEnabled(e.target.value==='yes')}><option value="no">No fuel surcharge</option><option value="yes">Yes, apply fuel surcharge</option></select></Field>
+          {bulkFuelEnabled && <Field label="Fuel surcharge %"><input type="number" min="0" step="0.01" value={bulkFuel} onChange={e=>setBulkFuel(Number(e.target.value))}/></Field>}
+        </div>
+        <div className="tablebox" style={{marginTop:16}}><table><thead><tr><th>Company name</th><th>Customer code</th><th>Address</th><th>GST number</th></tr></thead><tbody>{bulkRows.slice(0,10).map((company,index)=><tr key={`${company.code}-${index}`}><td>{company.name}</td><td>{company.code || '—'}</td><td>{company.addr || '—'}</td><td>{company.gst || '—'}</td></tr>)}</tbody></table>{bulkRows.length>10&&<p className="setting-preview">Showing first 10 of {bulkRows.length} companies.</p>}</div>
+        <div className="modal-actions"><button type="button" className="btn" onClick={()=>{setBulkRows([]);setBulkMessage('Upload cancelled.')}}>Cancel upload</button><button type="button" className="btn primary" onClick={saveBulkCompanies}>Save {bulkRows.length} companies</button></div>
+      </>}
+    </section>
+    <section className="card">{data.companies.length?<div className="company-grid">{data.companies.map(c=><article className="company-card" key={c.id}><div className="company-top"><div className="company-mark">{c.name.slice(0,1).toUpperCase()}</div><div><h3>{c.name}</h3><span>{c.code || 'No customer code'}</span></div></div><p>{c.addr || 'No address'}<br/>GSTIN: {c.gst || '—'}<br/>Phone: {c.phone || '—'}</p><div className="company-actions"><button className="btn" onClick={()=>open(c)}>Edit</button><button className="icon-danger" title="Delete company" onClick={()=>remove(c)}><Trash2 size={16}/></button></div></article>)}</div>:<div className="empty">No companies registered yet.</div>}</section>
+    {showModal&&editing&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowModal(false)}}><form className="modal" onSubmit={save}><div className="modal-head"><h2>{editing.id?'Edit company':'Register company'}</h2><button type="button" className="icon-btn" onClick={()=>setShowModal(false)}><X size={18}/></button></div><p className="subtitle compact">Company details appear on the bill.</p><div className="form-grid"><Field label="Customer code"><input value={editing.code} onChange={e=>setEditing({...editing,code:e.target.value})}/></Field><Field label="Company name *"><input required value={editing.name} onChange={e=>setEditing({...editing,name:e.target.value})}/></Field><Field label="Address"><input value={editing.addr} onChange={e=>setEditing({...editing,addr:e.target.value})}/></Field><Field label="GST number"><input value={editing.gst} onChange={e=>setEditing({...editing,gst:e.target.value})}/></Field><Field label="Fuel surcharge %"><input type="number" step="0.01" value={editing.fuel} onChange={e=>setEditing({...editing,fuel:Number(e.target.value)})}/></Field><Field label="GST %"><input type="number" step="0.01" value={editing.tax} onChange={e=>setEditing({...editing,tax:Number(e.target.value)})}/></Field><Field label="Tax type"><select value={editing.ig?'true':'false'} onChange={e=>setEditing({...editing,ig:e.target.value==='true'})}><option value="false">CGST + SGST</option><option value="true">IGST</option></select></Field></div><div className="modal-actions"><button type="button" className="btn" onClick={()=>setShowModal(false)}>Cancel</button><button className="btn primary">Save company</button></div></form></div>}
+  </>
 }
 
 function ReportsPage({ data }: { data: BillingData }) {
