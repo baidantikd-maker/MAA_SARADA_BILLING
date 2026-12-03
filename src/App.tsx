@@ -560,10 +560,7 @@ function BillsPage({ data }: { data: BillingData }) {
 function CompaniesPage({ data, setData }: { data: BillingData; setData: React.Dispatch<React.SetStateAction<BillingData>> }) {
   const [editing, setEditing] = useState<Company | null>(null)
   const [showModal, setShowModal] = useState(false)
-  const [bulkRows, setBulkRows] = useState<Array<Omit<Company, 'id' | 'ig' | 'fuel' | 'tax'>>>([])
-  const [bulkIg, setBulkIg] = useState(false)
-  const [bulkFuelEnabled, setBulkFuelEnabled] = useState(false)
-  const [bulkFuel, setBulkFuel] = useState(0)
+  const [bulkRows, setBulkRows] = useState<Array<Company & { fuelEnabled: boolean }>>([])
   const [bulkMessage, setBulkMessage] = useState('')
   function open(company?: Company) { setEditing(company ? { ...company } : { id:'',code:'',name:'',addr:'',gst:'',phone:'',fuel:0,tax:18,ig:false }); setShowModal(true) }
   function save(event: React.FormEvent) {
@@ -594,6 +591,7 @@ function CompaniesPage({ data, setData }: { data: BillingData; setData: React.Di
       const imported = rows.slice(1).map(row => ({
         code: String(row[codeCol] ?? '').trim(), name: String(row[nameCol] ?? '').trim(),
         addr: String(row[addressCol] ?? '').trim(), gst: String(row[gstCol] ?? '').trim(), phone: '',
+        id: '', ig: false, fuel: 0, fuelEnabled: false, tax: 18,
       })).filter(company => company.name)
       setBulkRows(imported)
       setBulkMessage(imported.length ? `${imported.length} companies ready to review.` : 'No company names found in the CSV.')
@@ -612,7 +610,8 @@ function CompaniesPage({ data, setData }: { data: BillingData; setData: React.Di
       if (known.has(nameKey) || (codeKey && known.has(codeKey))) return
       known.add(nameKey)
       if (codeKey) known.add(codeKey)
-      additions.push({ ...row, id: uid(), ig: bulkIg, fuel: bulkFuelEnabled ? Number(bulkFuel) || 0 : 0, tax: 18 })
+      const { fuelEnabled, ...company } = row
+      additions.push({ ...company, id: uid(), fuel: fuelEnabled ? Number(row.fuel) || 0 : 0 })
     })
     setData(old => ({ ...old, companies: [...old.companies, ...additions] }))
     setBulkRows([])
@@ -625,13 +624,8 @@ function CompaniesPage({ data, setData }: { data: BillingData; setData: React.Di
       <p className="setting-preview">CSV columns: Company name (required), Customer code, Address, GST number. Existing companies with the same name or code are skipped.</p>
       {bulkMessage && <p className="setting-preview" role="status">{bulkMessage}</p>}
       {bulkRows.length > 0 && <>
-        <div className="form-grid" style={{marginTop:16}}>
-          <Field label="Tax type"><select value={bulkIg ? 'igst' : 'split'} onChange={e=>setBulkIg(e.target.value==='igst')}><option value="split">CGST + SGST</option><option value="igst">IGST</option></select></Field>
-          <Field label="Fuel surcharge"><select value={bulkFuelEnabled ? 'yes' : 'no'} onChange={e=>setBulkFuelEnabled(e.target.value==='yes')}><option value="no">No fuel surcharge</option><option value="yes">Yes, apply fuel surcharge</option></select></Field>
-          {bulkFuelEnabled && <Field label="Fuel surcharge %"><input type="number" min="0" step="0.01" value={bulkFuel} onChange={e=>setBulkFuel(Number(e.target.value))}/></Field>}
-        </div>
-        <div className="tablebox" style={{marginTop:16}}><table><thead><tr><th>Company name</th><th>Customer code</th><th>Address</th><th>GST number</th></tr></thead><tbody>{bulkRows.slice(0,10).map((company,index)=><tr key={`${company.code}-${index}`}><td>{company.name}</td><td>{company.code || '—'}</td><td>{company.addr || '—'}</td><td>{company.gst || '—'}</td></tr>)}</tbody></table>{bulkRows.length>10&&<p className="setting-preview">Showing first 10 of {bulkRows.length} companies.</p>}</div>
-        <div className="modal-actions"><button type="button" className="btn" onClick={()=>{setBulkRows([]);setBulkMessage('Upload cancelled.')}}>Cancel upload</button><button type="button" className="btn primary" onClick={saveBulkCompanies}>Save {bulkRows.length} companies</button></div>
+        <div className="tablebox" style={{marginTop:16}}><table><thead><tr><th>Company name</th><th>Customer code</th><th>Address</th><th>GST number</th><th>Tax type</th><th>Fuel surcharge</th></tr></thead><tbody>{bulkRows.map((company,index)=><tr key={`${company.code}-${index}`}><td>{company.name}</td><td>{company.code || '—'}</td><td>{company.addr || '—'}</td><td>{company.gst || '—'}</td><td><select aria-label={`Tax type for ${company.name}`} value={company.ig?'igst':'split'} onChange={e=>setBulkRows(current=>current.map((row,rowIndex)=>rowIndex===index?{...row,ig:e.target.value==='igst'}:row))}><option value="split">CGST + SGST</option><option value="igst">IGST</option></select></td><td><div style={{display:'flex',gap:6,alignItems:'center'}}><select aria-label={`Fuel surcharge setting for ${company.name}`} value={company.fuelEnabled?'yes':'no'} onChange={e=>setBulkRows(current=>current.map((row,rowIndex)=>rowIndex===index?{...row,fuelEnabled:e.target.value==='yes',fuel:e.target.value==='yes'?row.fuel:0}:row))}><option value="no">No</option><option value="yes">Yes</option></select>{company.fuelEnabled&&<input aria-label={`Fuel surcharge percentage for ${company.name}`} type="number" min="0.01" step="0.01" value={company.fuel||''} placeholder="%" onChange={e=>setBulkRows(current=>current.map((row,rowIndex)=>rowIndex===index?{...row,fuel:Number(e.target.value)}:row))}/>}</div></td></tr>)}</tbody></table></div>
+        <div className="modal-actions"><button type="button" className="btn" onClick={()=>{setBulkRows([]);setBulkMessage('Upload cancelled.')}}>Cancel upload</button><button type="button" className="btn primary" onClick={saveBulkCompanies} disabled={bulkRows.some(company=>company.fuelEnabled&&company.fuel<=0)}>Save {bulkRows.length} companies</button></div>
       </>}
     </section>
     <section className="card">{data.companies.length?<div className="company-grid">{data.companies.map(c=><article className="company-card" key={c.id}><div className="company-top"><div className="company-mark">{c.name.slice(0,1).toUpperCase()}</div><div><h3>{c.name}</h3><span>{c.code || 'No customer code'}</span></div></div><p>{c.addr || 'No address'}<br/>GSTIN: {c.gst || '—'}<br/>Phone: {c.phone || '—'}</p><div className="company-actions"><button className="btn" onClick={()=>open(c)}>Edit</button><button className="icon-danger" title="Delete company" onClick={()=>remove(c)}><Trash2 size={16}/></button></div></article>)}</div>:<div className="empty">No companies registered yet.</div>}</section>
