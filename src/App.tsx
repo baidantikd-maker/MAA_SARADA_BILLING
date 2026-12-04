@@ -492,25 +492,21 @@ function BillsPage({ data }: { data: BillingData }) {
       y = 58
     } else y += 8
     const width = pdf.internal.pageSize.getWidth()
-    const summaryWidth = 150
-    const left = (width - summaryWidth) / 2
-    const right = left
-    const taxSummary: [string, string][] = company.ig
+    const left = 14
+    const taxRows: [string, string][] = company.ig
       ? [[`IGST @ ${Number(company.tax ?? 18).toFixed(2)}%`, totals.gst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })]]
       : [
           [`CGST @ ${Number(company.tax ?? 18) / 2}%`, (totals.gst / 2).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
           [`SGST @ ${Number(company.tax ?? 18) / 2}%`, (totals.gst / 2).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
         ]
-    const rowsSummary: [string, string][] = [
-      ['Invoice No.', invoice],
-      ['Date', billingDate(month)],
-      ['Total', totals.freight.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
-      [`Fuel Charges @ ${Number(company.fuel || 0).toFixed(2)}%`, totals.fuel.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
-      ...taxSummary,
-      ['HSN/SAC No. 9968 - Courier Service', `PAN No. ${BILL_PAN}`],
-      ['Coin', coin.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
-      [`Rupees ${numberWords(roundedTotal)}`, ''],
-      ['GRAND TOTAL', roundedTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
+    const rowsSummary: [string, string, string, string][] = [
+      ['Invoice No.', invoice, 'Total', money(totals.freight)],
+      ['Date', billingDate(month), `Fuel Charges @ ${Number(company.fuel || 0).toFixed(2)}%`, money(totals.fuel)],
+      ['HSN/SAC No. 996812 - Courier Service', '', taxRows[0][0], money(totals.gst / (company.ig ? 1 : 2))],
+      [`PAN No. ${BILL_PAN}`, '', ...(company.ig ? ['', ''] as [string, string] : [taxRows[1][0], money(totals.gst / 2)] as [string, string])],
+      ['', '', 'Coin', money(coin)],
+      ['', '', `Rupees ${numberWords(roundedTotal)}`, ''],
+      ['', '', 'GRAND TOTAL', money(roundedTotal)],
     ]
     autoTable(pdf, {
       startY: y,
@@ -518,13 +514,28 @@ function BillsPage({ data }: { data: BillingData }) {
       body: rowsSummary,
       theme: 'plain',
       styles: { font: 'helvetica', fontSize: 8, cellPadding: 1.6, textColor: [25, 35, 30] },
-      columnStyles: { 0: { cellWidth: 82, halign: 'center' }, 1: { cellWidth: 68, halign: 'center' } },
+      columnStyles: { 0: { cellWidth: 54 }, 1: { cellWidth: 36, halign: 'right' }, 2: { cellWidth: 58 }, 3: { cellWidth: 'auto', halign: 'right' } },
       didParseCell: (hook) => {
-        if (hook.row.index === rowsSummary.length - 1) hook.cell.styles.fontStyle = 'bold'
-        if (hook.row.index === rowsSummary.length - 2) hook.cell.styles.fontStyle = 'italic'
+        if ((hook.row.index === 2 || hook.row.index === 3) && hook.column.index === 0) hook.cell.colSpan = 2
+        if (hook.row.index === rowsSummary.length - 2 && hook.column.index === 2) hook.cell.colSpan = 2
+        if (hook.column.index === 1 && hook.row.index === 0) hook.cell.styles.fontStyle = 'bold'
+        if (hook.row.index === rowsSummary.length - 1 && hook.column.index >= 2) hook.cell.styles.fontStyle = 'bold'
+        if (hook.row.index === rowsSummary.length - 2 && hook.column.index === 2) hook.cell.styles.fontStyle = 'italic'
+        if (hook.row.index === rowsSummary.length - 1 && hook.column.index === 2) hook.cell.styles.lineWidth = { top: 0.25 }
       },
       didDrawPage: (hook) => billHeader(pdf, company, month, hook.pageNumber, 0),
     })
+    let footerY = ((pdf as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? y) + 12
+    if (footerY > 260) {
+      pdf.addPage()
+      billHeader(pdf, company, month, pdf.getNumberOfPages(), 0)
+      footerY = 60
+    }
+    pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8); pdf.setTextColor(25, 35, 30)
+    pdf.text('Checked by __________________', 14, footerY)
+    pdf.text('E. & O. E', width - 14, footerY, { align: 'right' })
+    pdf.text('* All payment should be made by a/c payee drawn in favour of', 14, footerY + 10)
+    pdf.setFont('helvetica', 'bold'); pdf.text(BILL_BRANCH, 14, footerY + 15)
     const pageCount = pdf.getNumberOfPages()
     for (let page = 1; page <= pageCount; page += 1) {
       pdf.setPage(page)
@@ -543,7 +554,7 @@ function BillsPage({ data }: { data: BillingData }) {
       <div className="bill-parties"><section className="bill-branch"><b>BRANCH : {BILL_BRANCH}</b><span>{BILL_ADDRESS}</span><span>PHONE : {BILL_PHONE}</span><strong>GSTIN - {BILL_GSTIN}</strong></section><section className="bill-buyer"><span>Buyer's Name</span><b>{company.name}</b><span>{company.addr}</span><strong>GSTIN - {company.gst || '—'}</strong></section></div>
       <div className="bill-table-wrap"><table className="bill-table"><thead><tr><th>SL</th><th>DATE</th><th>CONSIGN NO.</th><th>WEIGHT</th><th>DESTINATION</th><th>AMOUNT</th></tr></thead><tbody>{rows.map((e,i)=><tr key={e.id}><td>{i+1}</td><td>{dateLabel(e.date)}</td><td>{e.cn}</td><td>{Number(e.wt || 0).toFixed(3)}</td><td>{e.loc || ''}</td><td>{Number(e.amt || 0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})}</td></tr>)}</tbody></table></div>
       <div className="bill-summary">
-        <div className="bill-summary-meta"><span>Invoice No. <b>{invoice}</b></span><span>Date <b>{billingDate(month)}</b></span><span>HSN/SAC No. 9968 - Courier Service</span><span>PAN No. {BILL_PAN}</span></div>
+        <div className="bill-summary-meta"><span>Invoice No. <b>{invoice}</b></span><span>Date <b>{billingDate(month)}</b></span><span>HSN/SAC No. 996812 - Courier Service</span><span>PAN No. {BILL_PAN}</span></div>
         <div className="bill-summary-values">
           <span>Total <b>{money(totals.freight)}</b></span>
           <span>Fuel Charges @ {Number(company.fuel || 0).toFixed(2)}% <b>{money(totals.fuel)}</b></span>
