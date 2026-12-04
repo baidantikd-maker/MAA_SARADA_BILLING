@@ -9,7 +9,7 @@ import { isSupabaseConfigured, supabase } from './supabase'
 import type { BillingData, Company, Entry } from './types'
 
 const STORAGE_KEY = 'cbill'
-const defaultData: BillingData = { companies: [], entries: [], bills: {}, seq: {}, prefix: 'INV' }
+const defaultData: BillingData = { companies: [], entries: [], bills: {}, seq: {}, prefix: 'MAA' }
 
 function loadData(): BillingData {
   try {
@@ -52,13 +52,13 @@ function BillingWorkspace({ client }: { client: SupabaseClient }) {
       if (!active) return
       if (error) { setWorkspaceError(error.message); setSyncStatus('Cloud connection failed'); return }
       if (record?.data) {
-        setData({ ...defaultData, ...record.data } as BillingData)
+        setData({ ...defaultData, ...record.data, prefix: 'MAA' } as BillingData)
         setWorkspaceReady(true)
         setSyncStatus('Connected to Supabase')
         return
       }
       const localData = localStorage.getItem(STORAGE_KEY) ? loadData() : defaultData
-      setData(localData)
+      setData({ ...localData, prefix: 'MAA' })
       setWorkspaceReady(true)
       setSyncStatus('Preparing Supabase workspace…')
     }
@@ -148,7 +148,7 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
   const [companyId, setCompanyId] = useState(data.companies[0]?.id || '')
   const [month, setMonth] = useState(new Date().toISOString().slice(0, 7))
   const [message, setMessage] = useState('')
-  const [manualEntry, setManualEntry] = useState({ cn: '', date: '', pieces: '1', weight: '', distance: '', amount: '', cargoType: '' })
+  const [manualEntry, setManualEntry] = useState({ cn: '', date: '', pieces: '1', weight: '', location: '', amount: '', cargoType: '' })
   const [activeBillId, setActiveBillId] = useState('1')
   const [editingEntry, setEditingEntry] = useState<Entry | null>(null)
   const [deleteBillOpen, setDeleteBillOpen] = useState(false)
@@ -168,11 +168,12 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
     if (!companyId) return old
     if (activeBillId === '1' && old.bills[legacyInvoiceKey]) return old
     if (old.bills[invoiceKey]) return old
-    const sequence = (old.seq[month] || 0) + 1
-    const invoice = `${old.prefix}/${month.slice(2).replace('-', '')}/${String(sequence).padStart(3, '0')}`
+    const year = month.slice(0, 4)
+    const sequence = Math.max(old.seq[year] || 0, 174) + 1
+    const invoice = `MAA/${sequence}/${year}`
     const nextBills = { ...old.bills, [invoiceKey]: invoice }
     if (activeBillId === '1') nextBills[legacyInvoiceKey] = invoice
-    return { ...old, seq: { ...old.seq, [month]: sequence }, bills: nextBills }
+    return { ...old, prefix: 'MAA', seq: { ...old.seq, [year]: sequence }, bills: nextBills }
   }
 
   const billIds = Array.from(new Set([
@@ -187,9 +188,10 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
     setData(old => {
       const oldInvoiceKey = `${companyId}|${month}|${nextId}`
       if (old.bills[oldInvoiceKey]) return old
-      const sequence = (old.seq[month] || 0) + 1
-      const invoice = `${old.prefix}/${month.slice(2).replace('-', '')}/${String(sequence).padStart(3, '0')}`
-      return { ...old, seq: { ...old.seq, [month]: sequence }, bills: { ...old.bills, [oldInvoiceKey]: invoice } }
+      const year = month.slice(0, 4)
+      const sequence = Math.max(old.seq[year] || 0, 174) + 1
+      const invoice = `MAA/${sequence}/${year}`
+      return { ...old, prefix: 'MAA', seq: { ...old.seq, [year]: sequence }, bills: { ...old.bills, [oldInvoiceKey]: invoice } }
     })
     setActiveBillId(nextId)
     setMessage(`Bill ${nextId} generated. Entries added now will belong to this bill.`)
@@ -218,8 +220,7 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
       id: uid(), co: companyId, month, billId: activeBillId,
       cn,
       date: manualEntry.date,
-      loc: '',
-      distance: Number(manualEntry.distance) || 0,
+      loc: manualEntry.location.trim(),
       pcs: Number(manualEntry.pieces) || 1,
       wt: Number(manualEntry.weight) || 0,
       type: manualEntry.cargoType,
@@ -230,7 +231,7 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
       const withInvoice = ensureInvoiceInData(old)
       return { ...withInvoice, entries: [newEntry, ...old.entries] }
     })
-    setManualEntry({ cn: '', date: '', pieces: '1', weight: '', distance: '', amount: '', cargoType: '' })
+    setManualEntry({ cn: '', date: '', pieces: '1', weight: '', location: '', amount: '', cargoType: '' })
     setMessage('Consignment saved.')
   }
 
@@ -318,7 +319,7 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
         <Field label="Date"><input type="date" value={manualEntry.date} onChange={e => setManualEntry({...manualEntry, date:e.target.value})}/></Field>
         <Field label="No. of pieces"><input type="number" min="1" step="1" value={manualEntry.pieces} onChange={e => setManualEntry({...manualEntry, pieces:e.target.value})}/></Field>
         <Field label="Weight (kg)"><input type="number" min="0" step="0.01" placeholder="0.00" value={manualEntry.weight} onChange={e => setManualEntry({...manualEntry, weight:e.target.value})}/></Field>
-        <Field label="Distance (km)"><input type="number" min="0" step="0.01" placeholder="0.00" value={manualEntry.distance} onChange={e => setManualEntry({...manualEntry, distance:e.target.value})}/></Field>
+        <Field label="Location"><input placeholder="Enter location" value={manualEntry.location} onChange={e => setManualEntry({...manualEntry, location:e.target.value})}/></Field>
         <Field label="Select company"><select value={companyId} onChange={e => setCompanyId(e.target.value)}><option value="">Select company</option>{data.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
         <Field label="Amount *"><input required type="number" min="0" step="0.01" placeholder="0.00" value={manualEntry.amount} onChange={e => setManualEntry({...manualEntry, amount:e.target.value})}/></Field>
         <Field label="Cargo type"><input placeholder="Document / Parcel" value={manualEntry.cargoType} onChange={e => setManualEntry({...manualEntry, cargoType:e.target.value})}/></Field>
@@ -329,7 +330,7 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
     </section>
     <section className="card"><div className="head"><div><h2>Import consignments</h2><p className="subtitle compact">Excel or CSV · columns matched by header · duplicates skipped</p></div><label className="btn"><Upload size={16}/>Choose file<input type="file" accept=".xlsx,.xls,.csv" className="hide" onChange={e => void importFile(e.target.files?.[0])}/></label></div>{message && <p className="import-message">{message}</p>}</section>
     <section className="card"><div className="head"><h2>Consignments · {rows.length}</h2></div><p className="subtitle compact">Edit or delete an individual consignment.</p>
-      {rows.length ? <div className="tablebox entry-table"><table><thead><tr><th>CN</th><th>Date</th><th>Distance km</th><th>Pieces</th><th>Weight kg</th><th>Type</th><th>Freight</th><th>POD</th><th>Actions</th></tr></thead><tbody>{rows.map(e => <tr key={e.id}><td>{e.cn}</td><td>{dateLabel(e.date)}</td><td>{Number(e.distance || 0).toFixed(2)}</td><td>{e.pcs}</td><td>{Number(e.wt || 0).toFixed(2)}</td><td>{e.type || '—'}</td><td>{money(e.amt)}</td><td>{e.pod ? 'Yes' : 'No'}</td><td><div className="entry-row-actions"><button className="btn compact-btn" onClick={() => setEditingEntry({ ...e })}><Pencil size={14}/>Edit</button><button className="icon-danger" title={`Delete consignment ${e.cn}`} onClick={() => deleteEntry(e)}><Trash2 size={15}/></button></div></td></tr>)}</tbody></table></div> : <div className="empty">No consignments for this company and month.</div>}
+      {rows.length ? <div className="tablebox entry-table"><table><thead><tr><th>CN</th><th>Date</th><th>Location</th><th>Pieces</th><th>Weight kg</th><th>Type</th><th>Freight</th><th>POD</th><th>Actions</th></tr></thead><tbody>{rows.map(e => <tr key={e.id}><td>{e.cn}</td><td>{dateLabel(e.date)}</td><td>{e.loc || '—'}</td><td>{e.pcs}</td><td>{Number(e.wt || 0).toFixed(2)}</td><td>{e.type || '—'}</td><td>{money(e.amt)}</td><td>{e.pod ? 'Yes' : 'No'}</td><td><div className="entry-row-actions"><button className="btn compact-btn" onClick={() => setEditingEntry({ ...e })}><Pencil size={14}/>Edit</button><button className="icon-danger" title={`Delete consignment ${e.cn}`} onClick={() => deleteEntry(e)}><Trash2 size={15}/></button></div></td></tr>)}</tbody></table></div> : <div className="empty">No consignments for this company and month.</div>}
       {rows.length > 0 && <div className="totals"><Summary label="Freight" value={totals.freight}/><Summary label="Fuel surcharge" value={totals.fuel}/><Summary label={company?.ig ? 'IGST' : 'CGST'} value={company?.ig ? totals.gst : totals.gst/2}/>{!company?.ig && <Summary label="SGST" value={totals.gst/2}/>}<Summary label="Grand total" value={totals.total} strong/></div>}
     </section>
     {editingEntry && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setEditingEntry(null) }}><form className="modal" onSubmit={saveEntryEdit}>
@@ -338,8 +339,7 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
       <div className="form-grid">
         <Field label="CN number *"><input required value={editingEntry.cn} onChange={e => setEditingEntry({ ...editingEntry, cn: e.target.value })}/></Field>
         <Field label="Date"><input type="date" value={editingEntry.date} onChange={e => setEditingEntry({ ...editingEntry, date: e.target.value })}/></Field>
-        <Field label="Destination"><input value={editingEntry.loc || ''} onChange={e => setEditingEntry({ ...editingEntry, loc: e.target.value })}/></Field>
-        <Field label="Distance (km)"><input type="number" min="0" step="0.01" value={editingEntry.distance || 0} onChange={e => setEditingEntry({ ...editingEntry, distance: Number(e.target.value) || 0 })}/></Field>
+        <Field label="Location"><input value={editingEntry.loc || ''} onChange={e => setEditingEntry({ ...editingEntry, loc: e.target.value })}/></Field>
         <Field label="Pieces"><input type="number" min="1" step="1" value={editingEntry.pcs} onChange={e => setEditingEntry({ ...editingEntry, pcs: Number(e.target.value) || 1 })}/></Field>
         <Field label="Weight (kg)"><input type="number" min="0" step="0.001" value={editingEntry.wt} onChange={e => setEditingEntry({ ...editingEntry, wt: Number(e.target.value) || 0 })}/></Field>
         <Field label="Cargo type"><input value={editingEntry.type} onChange={e => setEditingEntry({ ...editingEntry, type: e.target.value })}/></Field>
@@ -731,5 +731,5 @@ function SettingsPage({ data, setData }: { data: BillingData; setData: React.Dis
     reader.onload = () => { try { const restored = JSON.parse(String(reader.result)); if (!Array.isArray(restored.companies)||!Array.isArray(restored.entries)||!confirm('Replace current billing data with this backup?')) return; setData(restored) } catch { alert('Invalid backup.') } }
     reader.readAsText(file)
   }
-  return <><PageHead eyebrow="Workspace" title="Settings &amp; backup" subtitle="Manage invoice numbering and protect your local data."/><section className="card"><h2>Invoice settings</h2><div className="row settings-row"><Field label="Invoice prefix"><input value={data.prefix} onChange={e=>setData(old=>({...old,prefix:e.target.value.trim().toUpperCase()||'INV'}))}/></Field><span className="setting-preview">Format: {data.prefix}/YYMM/NNN</span></div></section><section className="card"><h2>Data backup</h2><p className="subtitle">Your data is stored in this browser. Download a backup regularly.</p><div className="actions"><button className="btn" onClick={backup}><Download size={16}/>Download backup</button><button className="btn" onClick={()=>restoreRef.current?.click()}><Upload size={16}/>Restore backup</button><input ref={restoreRef} type="file" accept=".json" className="hide" onChange={e=>restore(e.target.files?.[0])}/></div></section></>
+  return <><PageHead eyebrow="Workspace" title="Settings &amp; backup" subtitle="Manage invoice numbering and protect your local data."/><section className="card"><h2>Invoice settings</h2><div className="row settings-row"><span className="setting-preview">Format: MAA/175/2026, with the number increasing for each bill</span></div></section><section className="card"><h2>Data backup</h2><p className="subtitle">Your data is stored in this browser. Download a backup regularly.</p><div className="actions"><button className="btn" onClick={backup}><Download size={16}/>Download backup</button><button className="btn" onClick={()=>restoreRef.current?.click()}><Upload size={16}/>Restore backup</button><input ref={restoreRef} type="file" accept=".json" className="hide" onChange={e=>restore(e.target.files?.[0])}/></div></section></>
 }
