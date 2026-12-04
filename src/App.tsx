@@ -493,6 +493,7 @@ function BillsPage({ data }: { data: BillingData }) {
     } else y += 8
     const width = pdf.internal.pageSize.getWidth()
     const left = 14
+    const pdfMoney = (amount: number) => `Rs. ${Number(amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
     const taxRows: [string, string][] = company.ig
       ? [[`IGST @ ${Number(company.tax ?? 18).toFixed(2)}%`, totals.gst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })]]
       : [
@@ -500,20 +501,20 @@ function BillsPage({ data }: { data: BillingData }) {
           [`SGST @ ${Number(company.tax ?? 18) / 2}%`, (totals.gst / 2).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
         ]
     const rowsSummary: [string, string, string, string][] = [
-      ['Invoice No.', invoice, 'Total', money(totals.freight)],
-      ['Date', billingDate(month), `Fuel Charges @ ${Number(company.fuel || 0).toFixed(2)}%`, money(totals.fuel)],
-      ['HSN/SAC No. 996812 - Courier Service', '', taxRows[0][0], money(totals.gst / (company.ig ? 1 : 2))],
-      [`PAN No. ${BILL_PAN}`, '', ...(company.ig ? ['', ''] as [string, string] : [taxRows[1][0], money(totals.gst / 2)] as [string, string])],
-      ['', '', 'Coin', money(coin)],
+      ['Invoice No.', invoice, 'Total', pdfMoney(totals.freight)],
+      ['Date', billingDate(month), `Fuel Charges @ ${Number(company.fuel || 0).toFixed(2)}%`, pdfMoney(totals.fuel)],
+      ['HSN/SAC No. 996812 - Courier Service', '', taxRows[0][0], pdfMoney(totals.gst / (company.ig ? 1 : 2))],
+      [`PAN No. ${BILL_PAN}`, '', ...(company.ig ? ['', ''] as [string, string] : [taxRows[1][0], pdfMoney(totals.gst / 2)] as [string, string])],
+      ['', '', 'Coin', pdfMoney(coin)],
       ['', '', `Rupees ${numberWords(roundedTotal)}`, ''],
-      ['', '', 'GRAND TOTAL', money(roundedTotal)],
+      ['', '', 'GRAND TOTAL', pdfMoney(roundedTotal)],
     ]
     autoTable(pdf, {
       startY: y,
       margin: { left, right: 14, top: 56, bottom: 14 },
       body: rowsSummary,
       theme: 'plain',
-      styles: { font: 'helvetica', fontSize: 8, cellPadding: 1.6, textColor: [25, 35, 30] },
+      styles: { font: 'helvetica', fontSize: 8, cellPadding: { top: 0.8, bottom: 0.8, left: 1.4, right: 1.4 }, textColor: [25, 35, 30] },
       columnStyles: { 0: { cellWidth: 54 }, 1: { cellWidth: 36, halign: 'right' }, 2: { cellWidth: 58 }, 3: { cellWidth: 'auto', halign: 'right' } },
       didParseCell: (hook) => {
         if ((hook.row.index === 2 || hook.row.index === 3) && hook.column.index === 0) hook.cell.colSpan = 2
