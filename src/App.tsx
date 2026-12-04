@@ -492,8 +492,9 @@ function BillsPage({ data }: { data: BillingData }) {
       y = 58
     } else y += 8
     const width = pdf.internal.pageSize.getWidth()
-    const left = 14
-    const right = width - 14
+    const summaryWidth = 150
+    const left = (width - summaryWidth) / 2
+    const right = left
     const taxSummary: [string, string][] = company.ig
       ? [[`IGST @ ${Number(company.tax ?? 18).toFixed(2)}%`, totals.gst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })]]
       : [
@@ -517,7 +518,7 @@ function BillsPage({ data }: { data: BillingData }) {
       body: rowsSummary,
       theme: 'plain',
       styles: { font: 'helvetica', fontSize: 8, cellPadding: 1.6, textColor: [25, 35, 30] },
-      columnStyles: { 0: { cellWidth: 88 }, 1: { cellWidth: 58, halign: 'right' } },
+      columnStyles: { 0: { cellWidth: 82, halign: 'center' }, 1: { cellWidth: 68, halign: 'center' } },
       didParseCell: (hook) => {
         if (hook.row.index === rowsSummary.length - 1) hook.cell.styles.fontStyle = 'bold'
         if (hook.row.index === rowsSummary.length - 2) hook.cell.styles.fontStyle = 'italic'
