@@ -154,7 +154,9 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
   const [deleteBillOpen, setDeleteBillOpen] = useState(false)
   const [billNumberConfirmation, setBillNumberConfirmation] = useState('')
   const company = data.companies.find(c => c.id === companyId)
-  const rows = data.entries.filter(e => e.co === companyId && e.month === month && (e.billId || '1') === activeBillId)
+  const rows = data.entries
+    .filter(e => e.co === companyId && e.month === month && (e.billId || '1') === activeBillId)
+    .sort((a, b) => a.date.localeCompare(b.date))
   const totals = useMemo(() => calculateTotals(rows, company), [rows, company])
   const invoiceKey = `${companyId}|${month}|${activeBillId}`
   const legacyInvoiceKey = `${companyId}|${month}`
@@ -448,7 +450,9 @@ function BillsPage({ data }: { data: BillingData }) {
   const [activeBillId, setActiveBillId] = useState('1')
   const [search, setSearch] = useState('')
   const company = data.companies.find(c => c.id === companyId)
-  const rows = data.entries.filter(e => e.co === companyId && e.month === month && (e.billId || '1') === activeBillId)
+  const rows = data.entries
+    .filter(e => e.co === companyId && e.month === month && (e.billId || '1') === activeBillId)
+    .sort((a, b) => a.date.localeCompare(b.date))
   const totals = calculateTotals(rows, company)
   const invoiceKey = `${companyId}|${month}|${activeBillId}`
   const legacyInvoiceKey = `${companyId}|${month}`
