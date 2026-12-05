@@ -425,8 +425,16 @@ function billHeader(pdf: jsPDF, company: Company, month: string, page: number, p
   pdf.setFont('times', 'bold'); pdf.setFontSize(14); pdf.text('D T D C', width / 2, 12, { align: 'center' })
   if (pageCount) { pdf.setFont('helvetica', 'normal'); pdf.setFontSize(7); pdf.text(`Page ${page} of ${pageCount}`, width - 14, 10, { align: 'right' }) }
   pdf.setFontSize(11); pdf.text('MAA SARADA INTERNATIONAL', width / 2, 19, { align: 'center' })
-  pdf.setFontSize(8); pdf.text('BILL FOR THE MONTH OF', width / 2 - 17, 26, { align: 'right' })
-  pdf.setFont('helvetica', 'bold'); pdf.text(monthLabel(month), width / 2 - 14, 26, { align: 'left' })
+  const billMonthLabel = 'BILL FOR THE MONTH OF'
+  const billMonthValue = monthLabel(month)
+  pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8)
+  const billMonthLabelWidth = pdf.getTextWidth(billMonthLabel)
+  pdf.setFont('helvetica', 'bold')
+  const billMonthValueWidth = pdf.getTextWidth(billMonthValue)
+  const billMonthGap = 1.5
+  const billMonthStart = (width - billMonthLabelWidth - billMonthGap - billMonthValueWidth) / 2
+  pdf.setFont('helvetica', 'normal'); pdf.text(billMonthLabel, billMonthStart, 26)
+  pdf.setFont('helvetica', 'bold'); pdf.text(billMonthValue, billMonthStart + billMonthLabelWidth + billMonthGap, 26)
   pdf.line(14, 30, width - 14, 30)
   pdf.setFont('helvetica', 'normal'); pdf.setFontSize(7)
   pdf.text(`BRANCH : ${BILL_BRANCH}`, 16, 35)
