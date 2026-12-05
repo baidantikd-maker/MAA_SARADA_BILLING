@@ -151,6 +151,7 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
   const [manualEntry, setManualEntry] = useState({ cn: '', date: '', pieces: '1', weight: '', location: '', amount: '', cargoType: '' })
   const [activeBillId, setActiveBillId] = useState('1')
   const [editingEntry, setEditingEntry] = useState<Entry | null>(null)
+  const [selectedEntryIds, setSelectedEntryIds] = useState<Set<string>>(new Set())
   const [deleteBillOpen, setDeleteBillOpen] = useState(false)
   const [billNumberConfirmation, setBillNumberConfirmation] = useState('')
   const company = data.companies.find(c => c.id === companyId)
@@ -163,8 +164,14 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
   const activeInvoice = activeBillId === '1'
     ? (data.bills[legacyInvoiceKey] || data.bills[invoiceKey] || (rows.length ? `Bill ${activeBillId}` : ''))
     : (data.bills[invoiceKey] || (rows.length ? `Bill ${activeBillId}` : ''))
+  const selectedCount = rows.filter(entry => selectedEntryIds.has(entry.id)).length
 
-  useEffect(() => setActiveBillId('1'), [companyId, month])
+  useEffect(() => {
+    setActiveBillId('1')
+    setSelectedEntryIds(new Set())
+  }, [companyId, month])
+
+  useEffect(() => setSelectedEntryIds(new Set()), [activeBillId])
 
   function ensureInvoiceInData(old: BillingData): BillingData {
     if (!companyId) return old
@@ -252,7 +259,21 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
   function deleteEntry(entry: Entry) {
     if (!confirm(`Delete consignment ${entry.cn}? This cannot be undone.`)) return
     setData(old => ({ ...old, entries: old.entries.filter(e => e.id !== entry.id) }))
+    setSelectedEntryIds(current => {
+      const next = new Set(current)
+      next.delete(entry.id)
+      return next
+    })
     setMessage(`Consignment ${entry.cn} deleted.`)
+  }
+
+  function deleteSelectedEntries() {
+    const selected = rows.filter(entry => selectedEntryIds.has(entry.id))
+    if (!selected.length || !confirm(`Delete ${selected.length} selected consignment${selected.length === 1 ? '' : 's'}? This cannot be undone.`)) return
+    const ids = new Set(selected.map(entry => entry.id))
+    setData(old => ({ ...old, entries: old.entries.filter(entry => !ids.has(entry.id)) }))
+    setSelectedEntryIds(new Set())
+    setMessage(`${selected.length} consignment${selected.length === 1 ? '' : 's'} deleted.`)
   }
 
   function deleteActiveBill(event: React.FormEvent<HTMLFormElement>) {
@@ -331,8 +352,8 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
       {message && <p className="import-message">{message}</p>}
     </section>
     <section className="card"><div className="head"><div><h2>Import consignments</h2><p className="subtitle compact">Excel or CSV · columns matched by header · duplicates skipped</p></div><label className="btn"><Upload size={16}/>Choose file<input type="file" accept=".xlsx,.xls,.csv" className="hide" onChange={e => void importFile(e.target.files?.[0])}/></label></div>{message && <p className="import-message">{message}</p>}</section>
-    <section className="card"><div className="head"><h2>Consignments · {rows.length}</h2></div><p className="subtitle compact">Edit or delete an individual consignment.</p>
-      {rows.length ? <div className="tablebox entry-table"><table><thead><tr><th>CN</th><th>Date</th><th>Location</th><th>Pieces</th><th>Weight kg</th><th>Type</th><th>Freight</th><th>POD</th><th>Actions</th></tr></thead><tbody>{rows.map(e => <tr key={e.id}><td>{e.cn}</td><td>{dateLabel(e.date)}</td><td>{e.loc || '—'}</td><td>{e.pcs}</td><td>{Number(e.wt || 0).toFixed(2)}</td><td>{e.type || '—'}</td><td>{money(e.amt)}</td><td>{e.pod ? 'Yes' : 'No'}</td><td><div className="entry-row-actions"><button className="btn compact-btn" onClick={() => setEditingEntry({ ...e })}><Pencil size={14}/>Edit</button><button className="icon-danger" title={`Delete consignment ${e.cn}`} onClick={() => deleteEntry(e)}><Trash2 size={15}/></button></div></td></tr>)}</tbody></table></div> : <div className="empty">No consignments for this company and month.</div>}
+    <section className="card"><div className="head"><h2>Consignments · {rows.length}</h2><button type="button" className="btn danger-btn" onClick={deleteSelectedEntries} disabled={!selectedCount}><Trash2 size={15}/>Delete selected{selectedCount ? ` (${selectedCount})` : ''}</button></div><p className="subtitle compact">Select consignments to delete them together, or edit and delete them individually.</p>
+      {rows.length ? <div className="tablebox entry-table"><table><thead><tr><th><input type="checkbox" aria-label="Select all consignments" checked={rows.length > 0 && selectedCount === rows.length} onChange={event => setSelectedEntryIds(event.target.checked ? new Set(rows.map(entry => entry.id)) : new Set())}/></th><th>CN</th><th>Date</th><th>Location</th><th>Pieces</th><th>Weight kg</th><th>Type</th><th>Freight</th><th>POD</th><th>Actions</th></tr></thead><tbody>{rows.map(e => <tr key={e.id}><td><input type="checkbox" aria-label={`Select consignment ${e.cn}`} checked={selectedEntryIds.has(e.id)} onChange={event => setSelectedEntryIds(current => { const next = new Set(current); if (event.target.checked) next.add(e.id); else next.delete(e.id); return next })}/></td><td>{e.cn}</td><td>{dateLabel(e.date)}</td><td>{e.loc || '—'}</td><td>{e.pcs}</td><td>{Number(e.wt || 0).toFixed(2)}</td><td>{e.type || '—'}</td><td>{money(e.amt)}</td><td>{e.pod ? 'Yes' : 'No'}</td><td><div className="entry-row-actions"><button className="btn compact-btn" onClick={() => setEditingEntry({ ...e })}><Pencil size={14}/>Edit</button><button className="icon-danger" title={`Delete consignment ${e.cn}`} onClick={() => deleteEntry(e)}><Trash2 size={15}/></button></div></td></tr>)}</tbody></table></div> : <div className="empty">No consignments for this company and month.</div>}
       {rows.length > 0 && <div className="totals"><Summary label="Freight" value={totals.freight}/><Summary label="Fuel surcharge" value={totals.fuel}/><Summary label={company?.ig ? 'IGST' : 'CGST'} value={company?.ig ? totals.gst : totals.gst/2}/>{!company?.ig && <Summary label="SGST" value={totals.gst/2}/>}<Summary label="Grand total" value={totals.total} strong/></div>}
     </section>
     {editingEntry && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setEditingEntry(null) }}><form className="modal" onSubmit={saveEntryEdit}>
