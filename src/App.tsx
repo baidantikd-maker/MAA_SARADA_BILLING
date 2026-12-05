@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom'
-import { BarChart3, Building2, FileText, LayoutDashboard, Plus, Settings, Trash2, Upload, Download, Printer, Search, X, Pencil } from 'lucide-react'
+import { BarChart3, Building2, FileText, LayoutDashboard, Plus, Settings, Trash2, Upload, Download, Printer, Search, X, Pencil, Mail } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
@@ -408,6 +408,8 @@ const BILL_ADDRESS = 'ROOM NO. 7 , 109 LENIN SARANI KOLKATA 700 013'
 const BILL_PHONE = '2215-6922,2283-7578'
 const BILL_GSTIN = '19AFYPD7039M1ZL'
 const BILL_PAN = 'AFYPD7039M'
+const BILL_EMAIL_SENDER = 'dtdcdas@gmail.com'
+const BILL_EMAIL_RECIPIENTS = ['somnathsikhdar500@gmail.com', 'somnath500@gmail.com', 'baidantikd@gmail.com']
 
 function dateLabel(value: string) {
   if (!value) return ''
@@ -579,10 +581,18 @@ function BillsPage({ data }: { data: BillingData }) {
     pdf.save(`${invoice.replaceAll('/','-')}.pdf`)
   }
 
+  function emailBill() {
+    if (!company || !rows.length) return
+    downloadBillPdf()
+    const subject = `${invoice} - ${company.name} - ${monthLabel(month)}`
+    const body = `Please attach the downloaded bill PDF before sending. Send from ${BILL_EMAIL_SENDER}.`
+    window.location.href = `mailto:${BILL_EMAIL_RECIPIENTS.join(',')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+  }
+
   const visible = data.entries.filter(e => !search || e.cn.toLowerCase().includes(search.toLowerCase()) || data.companies.find(c => c.id === e.co)?.name.toLowerCase().includes(search.toLowerCase()))
   return <>
     <PageHead eyebrow="Invoice desk" title="Bills &amp; invoices" subtitle="Review totals and export or print a monthly bill."/>
-    <section className="card"><div className="row"><Field label="Company"><select value={companyId} onChange={e => { setCompanyId(e.target.value); setActiveBillId('1') }}><option value="">Select company</option>{data.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field><Field label="Billing month"><input type="month" value={month} onChange={e => { setMonth(e.target.value); setActiveBillId('1') }}/></Field><Field label="Bill"><select value={activeBillId} onChange={e => setActiveBillId(e.target.value)}>{billIds.map(id => <option key={id} value={id}>Bill {id}</option>)}</select></Field><div className="actions bill-actions"><button className="btn" onClick={() => window.print()}><Printer size={16}/>Print</button><button className="btn primary" onClick={downloadBillPdf} disabled={!rows.length}><Download size={16}/>Download bill PDF</button><button className="btn" onClick={downloadXlsx} disabled={!rows.length}><Download size={16}/>Download xlsx</button></div></div></section>
+    <section className="card"><div className="row"><Field label="Company"><select value={companyId} onChange={e => { setCompanyId(e.target.value); setActiveBillId('1') }}><option value="">Select company</option>{data.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field><Field label="Billing month"><input type="month" value={month} onChange={e => { setMonth(e.target.value); setActiveBillId('1') }}/></Field><Field label="Bill"><select value={activeBillId} onChange={e => setActiveBillId(e.target.value)}>{billIds.map(id => <option key={id} value={id}>Bill {id}</option>)}</select></Field><div className="actions bill-actions"><button className="btn" onClick={() => window.print()}><Printer size={16}/>Print</button><button className="btn primary" onClick={downloadBillPdf} disabled={!rows.length}><Download size={16}/>Download bill PDF</button><button className="btn" onClick={emailBill} disabled={!rows.length}><Mail size={16}/>Email bill</button><button className="btn" onClick={downloadXlsx} disabled={!rows.length}><Download size={16}/>Download xlsx</button></div></div><p className="subtitle compact">Email opens a draft to {BILL_EMAIL_RECIPIENTS.join(', ')}. Attach the downloaded PDF and send from {BILL_EMAIL_SENDER}.</p></section>
     {company && rows.length ? <article className="bill">
       <div className="bill-page-heading"><b>D T D C</b><span>MAA SARADA INTERNATIONAL</span><div>BILL FOR THE MONTH OF <strong>{monthLabel(month)}</strong></div></div>
       <div className="bill-parties"><section className="bill-branch"><b>BRANCH : {BILL_BRANCH}</b><span>{BILL_ADDRESS}</span><span>PHONE : {BILL_PHONE}</span><strong>GSTIN - {BILL_GSTIN}</strong></section><section className="bill-buyer"><span>Buyer's Name</span><b>{company.name}</b><span>{company.addr}</span><strong>GSTIN - {company.gst || '—'}</strong></section></div>
