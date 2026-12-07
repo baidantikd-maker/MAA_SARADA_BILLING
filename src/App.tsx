@@ -280,17 +280,33 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
     event.preventDefault()
     if (!companyId || !activeInvoice || billNumberConfirmation.trim() !== activeInvoice) return
     if (!confirm(`Permanently delete bill ${activeInvoice} and all ${rows.length} consignments in it? This cannot be undone.`)) return
+    const nextBillId = billIds.find(id => Number(id) > Number(activeBillId))
+    const previousBillId = billIds.filter(id => Number(id) < Number(activeBillId)).at(-1)
+    const selectedBillId = nextBillId || previousBillId || '1'
     setData(old => {
       const bills = { ...old.bills }
+      const nextInvoiceKey = nextBillId ? `${companyId}|${month}|${nextBillId}` : ''
+      const nextInvoice = nextInvoiceKey ? bills[nextInvoiceKey] : undefined
       delete bills[invoiceKey]
       if (activeBillId === '1') delete bills[legacyInvoiceKey]
+      if (nextBillId) {
+        delete bills[nextInvoiceKey]
+        if (nextInvoice) bills[invoiceKey] = nextInvoice
+        if (activeBillId === '1' && nextInvoice) bills[legacyInvoiceKey] = nextInvoice
+      }
       return {
         ...old,
-        entries: old.entries.filter(e => !(e.co === companyId && e.month === month && (e.billId || '1') === activeBillId)),
+        entries: old.entries.flatMap(e => {
+          if (e.co !== companyId || e.month !== month) return [e]
+          const entryBillId = e.billId || '1'
+          if (entryBillId === activeBillId) return []
+          if (nextBillId && entryBillId === nextBillId) return [{ ...e, billId: activeBillId }]
+          return [e]
+        }),
         bills,
       }
     })
-    setActiveBillId('1')
+    setActiveBillId(selectedBillId)
     setDeleteBillOpen(false)
     setBillNumberConfirmation('')
     setMessage(`Bill ${activeInvoice} and its consignments were deleted.`)
