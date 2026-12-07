@@ -154,6 +154,8 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
   const [selectedEntryIds, setSelectedEntryIds] = useState<Set<string>>(new Set())
   const [deleteBillOpen, setDeleteBillOpen] = useState(false)
   const [billNumberConfirmation, setBillNumberConfirmation] = useState('')
+  const [invoiceNumberOpen, setInvoiceNumberOpen] = useState(false)
+  const [invoiceNumberInput, setInvoiceNumberInput] = useState('')
   const company = data.companies.find(c => c.id === companyId)
   const rows = data.entries
     .filter(e => e.co === companyId && e.month === month && (e.billId || '1') === activeBillId)
@@ -204,6 +206,30 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
     })
     setActiveBillId(nextId)
     setMessage(`Bill ${nextId} generated. Entries added now will belong to this bill.`)
+  }
+
+  function openInvoiceNumberEditor() {
+    setInvoiceNumberInput(activeInvoice.startsWith('Bill ') ? '' : activeInvoice)
+    setInvoiceNumberOpen(true)
+  }
+
+  function saveInvoiceNumber(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const nextInvoice = invoiceNumberInput.trim()
+    if (!companyId || !nextInvoice) return
+    const ownKeys = new Set([invoiceKey, ...(activeBillId === '1' ? [legacyInvoiceKey] : [])])
+    const duplicate = Object.entries(data.bills).some(([key, value]) => !ownKeys.has(key) && value.trim().toLowerCase() === nextInvoice.toLowerCase())
+    if (duplicate) {
+      setMessage('That invoice number is already assigned to another bill.')
+      return
+    }
+    setData(old => {
+      const bills = { ...old.bills, [invoiceKey]: nextInvoice }
+      if (activeBillId === '1') bills[legacyInvoiceKey] = nextInvoice
+      return { ...old, bills }
+    })
+    setInvoiceNumberOpen(false)
+    setMessage(`Invoice number changed to ${nextInvoice}.`)
   }
 
   function addEntry(event: React.FormEvent) {
@@ -349,6 +375,7 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
       <Field label="Bill"><select value={activeBillId} onChange={e => setActiveBillId(e.target.value)}>{billIds.map(id => <option key={id} value={id}>Bill {id}</option>)}</select></Field>
       <button type="button" className="btn" onClick={generateNewBill} disabled={!companyId}>＋ Generate another bill</button>
       <span className="tag">{activeInvoice || 'Invoice on first save'}</span>
+      <button type="button" className="btn" onClick={openInvoiceNumberEditor} disabled={!companyId}><Pencil size={15}/>Change invoice number</button>
       <button type="button" className="btn danger-btn" onClick={() => { setBillNumberConfirmation(''); setDeleteBillOpen(true) }} disabled={!activeInvoice}><Trash2 size={15}/>Delete bill</button>
     </div></section>
     <section className="card">
@@ -393,6 +420,12 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
       <div className="delete-bill-target"><span>Bill number</span><strong>{activeInvoice}</strong></div>
       <Field label="Type the bill number to continue"><input required autoComplete="off" value={billNumberConfirmation} onChange={e => setBillNumberConfirmation(e.target.value)} placeholder={activeInvoice}/></Field>
       <div className="modal-actions"><button type="button" className="btn" onClick={() => setDeleteBillOpen(false)}>Cancel</button><button className="btn danger-btn" disabled={billNumberConfirmation.trim() !== activeInvoice}><Trash2 size={15}/>Delete bill</button></div>
+    </form></div>}
+    {invoiceNumberOpen && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setInvoiceNumberOpen(false) }}><form className="modal" onSubmit={saveInvoiceNumber}>
+      <div className="modal-head"><h2>Change invoice number</h2><button type="button" className="icon-btn" onClick={() => setInvoiceNumberOpen(false)}><X size={18}/></button></div>
+      <p className="subtitle compact">Set the invoice number for {company?.name}, {monthLabel(month)}, Bill {activeBillId}.</p>
+      <Field label="Invoice number *"><input required autoComplete="off" value={invoiceNumberInput} onChange={e => setInvoiceNumberInput(e.target.value)} placeholder="MAA/178/2026"/></Field>
+      <div className="modal-actions"><button type="button" className="btn" onClick={() => setInvoiceNumberOpen(false)}>Cancel</button><button className="btn primary"><Pencil size={15}/>Save invoice number</button></div>
     </form></div>}
   </>
 }
