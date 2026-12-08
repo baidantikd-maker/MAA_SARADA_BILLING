@@ -30,6 +30,7 @@ export type BillingData = {
   companies: Company[]
   entries: Entry[]
   bills: Record<string, string>
+  billDates?: Record<string, string>
   seq: Record<string, number>
   prefix: string
 }
