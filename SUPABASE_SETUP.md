@@ -16,6 +16,8 @@ The app opens directly without a sign-in screen. It saves its workspace to `bill
 
 5. Restart the development server with `npm run dev`.
 
+When updating an existing deployment for cash billing, rerun the updated `supabase/schema.sql` in the SQL Editor so the workspace sync trigger separates cash bill records and includes saved walk-in customers in reports.
+
 ## Existing billing data
 
 The SQL copies the previous cloud record automatically when the old `billing_data` table has exactly one row. If it does not, the app uses this browser's saved `cbill` data to initialize the shared workspace. Keep a JSON backup from **Settings & backup** before switching the database setup.

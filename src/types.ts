@@ -10,11 +10,19 @@ export type Company = {
   ig: boolean
 }
 
+export type CashCustomer = {
+  id: string
+  name: string
+  addr: string
+  gst: string
+}
+
 export type Entry = {
   id: string
   co: string
   month: string
   billId?: string
+  billType?: 'credit' | 'cash'
   cn: string
   date: string
   loc?: string
@@ -28,9 +36,11 @@ export type Entry = {
 
 export type BillingData = {
   companies: Company[]
+  cashCustomers?: CashCustomer[]
   entries: Entry[]
   bills: Record<string, string>
   billDates?: Record<string, string>
   seq: Record<string, number>
+  cashSeq?: Record<string, number>
   prefix: string
 }

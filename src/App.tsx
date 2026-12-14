@@ -1,15 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom'
-import { BarChart3, Building2, FileText, LayoutDashboard, Plus, Settings, Trash2, Upload, Download, Printer, Search, X, Pencil, Mail } from 'lucide-react'
+import { BarChart3, Banknote, Building2, FileText, LayoutDashboard, Plus, Settings, Trash2, Upload, Download, Printer, Search, X, Pencil, Mail } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { isSupabaseConfigured, supabase } from './supabase'
-import type { BillingData, Company, Entry } from './types'
+import type { BillingData, CashCustomer, Company, Entry } from './types'
 
 const STORAGE_KEY = 'cbill'
-const defaultData: BillingData = { companies: [], entries: [], bills: {}, billDates: {}, seq: {}, prefix: 'MAA' }
+const defaultData: BillingData = { companies: [], cashCustomers: [], entries: [], bills: {}, billDates: {}, seq: {}, cashSeq: {}, prefix: 'MAA' }
 
 function loadData(): BillingData {
   try {
@@ -23,6 +23,13 @@ function loadData(): BillingData {
 const money = (n: number) => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const monthLabel = (m: string) => m ? new Date(`${m}-01`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }) : ''
 const uid = () => crypto.randomUUID()
+
+function billingCustomer(data: BillingData, id: string): Company | undefined {
+  const company = data.companies.find(item => item.id === id)
+  if (company) return company
+  const customer = data.cashCustomers?.find(item => item.id === id)
+  return customer ? { ...customer, code: '', phone: '', fuel: 0, tax: 18, ig: false } : undefined
+}
 
 export default function App() {
   const client = supabase
@@ -88,6 +95,7 @@ function BillingWorkspace({ client }: { client: SupabaseClient }) {
         <nav className="nav">
           <NavLink to="/overview"><LayoutDashboard size={18}/>Overview</NavLink>
           <NavLink to="/entry"><Plus size={18}/>Bill entry</NavLink>
+          <NavLink to="/cash-entry"><Banknote size={18}/>Cash bill entry</NavLink>
           <NavLink to="/bills"><FileText size={18}/>Bills &amp; invoices</NavLink>
           <NavLink to="/reports"><BarChart3 size={18}/>Reports</NavLink>
           <NavLink to="/companies"><Building2 size={18}/>Companies</NavLink>
@@ -102,6 +110,7 @@ function BillingWorkspace({ client }: { client: SupabaseClient }) {
             <Route path="/" element={<Navigate to="/overview" replace/>}/>
             <Route path="/overview" element={<Overview data={data}/>}/>
             <Route path="/entry" element={<EntryPage data={data} setData={setData}/>}/>
+            <Route path="/cash-entry" element={<EntryPage data={data} setData={setData} mode="cash"/>}/>
             <Route path="/bills" element={<BillsPage data={data} setData={setData}/>}/>
             <Route path="/reports" element={<ReportsPage data={data}/>}/>
             <Route path="/companies" element={<CompaniesPage data={data} setData={setData}/>}/>
@@ -114,7 +123,7 @@ function BillingWorkspace({ client }: { client: SupabaseClient }) {
 }
 
 function locationName(path: string) {
-  return ({ '/overview':'Overview','/entry':'Bill entry','/bills':'Bills & invoices','/reports':'Reports','/companies':'Companies','/settings':'Settings & backup' } as Record<string,string>)[path] || 'Overview'
+  return ({ '/overview':'Overview','/entry':'Bill entry','/cash-entry':'Cash bill entry','/bills':'Bills & invoices','/reports':'Reports','/companies':'Companies','/settings':'Settings & backup' } as Record<string,string>)[path] || 'Overview'
 }
 
 function PageHead({ eyebrow, title, subtitle, action }: { eyebrow: string; title: string; subtitle: string; action?: React.ReactNode }) {
@@ -135,7 +144,7 @@ function Overview({ data }: { data: BillingData }) {
       <Stat label="Invoices issued" value={String(Object.keys(data.bills).length)} detail="All periods"/>
     </div>
     <section className="card"><div className="head"><h2>Recent billing activity</h2><button className="btn" onClick={() => navigate('/bills')}>View bills <span>→</span></button></div>
-      {data.entries.length ? <div className="tablebox"><table><thead><tr><th>CN no.</th><th>Company</th><th>Billing month</th><th>Freight</th></tr></thead><tbody>{data.entries.slice(-8).reverse().map(e => <tr key={e.id}><td>{e.cn}</td><td>{data.companies.find(c => c.id === e.co)?.name || '—'}</td><td>{monthLabel(e.month)}</td><td>{money(e.amt)}</td></tr>)}</tbody></table></div> : <div className="empty">No activity yet. Add a consignment or register a company.</div>}
+      {data.entries.length ? <div className="tablebox"><table><thead><tr><th>CN no.</th><th>Customer</th><th>Billing month</th><th>Freight</th></tr></thead><tbody>{data.entries.slice(-8).reverse().map(e => <tr key={e.id}><td>{e.cn}</td><td>{billingCustomer(data, e.co)?.name || '—'}</td><td>{monthLabel(e.month)}</td><td>{money(e.amt)}</td></tr>)}</tbody></table></div> : <div className="empty">No activity yet. Add a consignment or register a company.</div>}
     </section>
   </>
 }
@@ -144,8 +153,26 @@ function Stat({ label, value, detail }: { label: string; value: string; detail: 
   return <div className="stat"><span>{label}</span><strong>{value}</strong><small>{detail}</small></div>
 }
 
-function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispatch<React.SetStateAction<BillingData>> }) {
-  const [companyId, setCompanyId] = useState(data.companies[0]?.id || '')
+type BillType = 'credit' | 'cash'
+
+function billInvoiceKey(companyId: string, month: string, billId: string, billType: BillType) {
+  return billType === 'cash' ? `${companyId}|${month}|cash|${billId}` : `${companyId}|${month}|${billId}`
+}
+
+function nextCashSequence(data: BillingData, year: string) {
+  const pattern = new RegExp(`^CASH/(\\d+)/${year}$`, 'i')
+  const recordedMax = Object.values(data.bills).reduce((max, invoice) => Math.max(max, Number(invoice.match(pattern)?.[1] || 0)), 0)
+  return Math.max(data.cashSeq?.[year] || 0, recordedMax) + 1
+}
+
+function nextCreditSequence(data: BillingData, year: string) {
+  const pattern = new RegExp(`^MAA/(\\d+)/${year}$`, 'i')
+  const recordedMax = Object.values(data.bills).reduce((max, invoice) => Math.max(max, Number(invoice.match(pattern)?.[1] || 0)), 0)
+  return Math.max(data.seq[year] || 0, 174, recordedMax) + 1
+}
+
+function EntryPage({ data, setData, mode = 'credit' }: { data: BillingData; setData: React.Dispatch<React.SetStateAction<BillingData>>; mode?: BillType }) {
+  const [companyId, setCompanyId] = useState(data.companies[0]?.id || (mode === 'cash' ? data.cashCustomers?.[0]?.id : '') || '')
   const [month, setMonth] = useState(new Date().toISOString().slice(0, 7))
   const [message, setMessage] = useState('')
   const [manualEntry, setManualEntry] = useState({ cn: '', date: '', pieces: '1', weight: '', location: '', amount: '', cargoType: '' })
@@ -156,16 +183,20 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
   const [billNumberConfirmation, setBillNumberConfirmation] = useState('')
   const [invoiceNumberOpen, setInvoiceNumberOpen] = useState(false)
   const [invoiceNumberInput, setInvoiceNumberInput] = useState('')
-  const company = data.companies.find(c => c.id === companyId)
+  const [cashCustomerOpen, setCashCustomerOpen] = useState(false)
+  const [cashCustomerDraft, setCashCustomerDraft] = useState<CashCustomer>({ id: '', name: '', addr: '', gst: '' })
+  const isCash = mode === 'cash'
+  const company = isCash ? billingCustomer(data, companyId) : data.companies.find(c => c.id === companyId)
+  const customers = isCash ? [...data.companies, ...(data.cashCustomers || [])] : data.companies
   const rows = data.entries
-    .filter(e => e.co === companyId && e.month === month && (e.billId || '1') === activeBillId)
+    .filter(e => e.co === companyId && e.month === month && (e.billType || 'credit') === mode && (e.billId || '1') === activeBillId)
     .sort((a, b) => a.date.localeCompare(b.date))
   const totals = useMemo(() => calculateTotals(rows, company), [rows, company])
-  const invoiceKey = `${companyId}|${month}|${activeBillId}`
+  const invoiceKey = billInvoiceKey(companyId, month, activeBillId, mode)
   const legacyInvoiceKey = `${companyId}|${month}`
-  const activeInvoice = activeBillId === '1'
+  const activeInvoice = !isCash && activeBillId === '1'
     ? (data.bills[legacyInvoiceKey] || data.bills[invoiceKey] || (rows.length ? `Bill ${activeBillId}` : ''))
-    : (data.bills[invoiceKey] || (rows.length ? `Bill ${activeBillId}` : ''))
+    : (data.bills[invoiceKey] || (rows.length ? `${isCash ? 'Cash bill' : 'Bill'} ${activeBillId}` : ''))
   const selectedCount = rows.filter(entry => selectedEntryIds.has(entry.id)).length
 
   useEffect(() => {
@@ -177,10 +208,15 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
 
   function ensureInvoiceInData(old: BillingData): BillingData {
     if (!companyId) return old
-    if (activeBillId === '1' && old.bills[legacyInvoiceKey]) return old
+    if (!isCash && activeBillId === '1' && old.bills[legacyInvoiceKey]) return old
     if (old.bills[invoiceKey]) return old
     const year = month.slice(0, 4)
-    const sequence = Math.max(old.seq[year] || 0, 174) + 1
+    if (isCash) {
+      const sequence = nextCashSequence(old, year)
+      const invoice = `CASH/${sequence}/${year}`
+      return { ...old, cashSeq: { ...(old.cashSeq || {}), [year]: sequence }, bills: { ...old.bills, [invoiceKey]: invoice } }
+    }
+    const sequence = nextCreditSequence(old, year)
     const invoice = `MAA/${sequence}/${year}`
     const nextBills = { ...old.bills, [invoiceKey]: invoice }
     if (activeBillId === '1') nextBills[legacyInvoiceKey] = invoice
@@ -189,23 +225,54 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
 
   const billIds = Array.from(new Set([
     '1',
-    ...data.entries.filter(e => e.co === companyId && e.month === month).map(e => e.billId || '1'),
-    ...Object.keys(data.bills).filter(key => key.startsWith(`${companyId}|${month}|`)).map(key => key.split('|')[2]),
+    ...data.entries.filter(e => e.co === companyId && e.month === month && (e.billType || 'credit') === mode).map(e => e.billId || '1'),
+    ...Object.keys(data.bills).filter(key => isCash ? key.startsWith(`${companyId}|${month}|cash|`) : key.startsWith(`${companyId}|${month}|`) && key.split('|').length === 3).map(key => key.split('|')[isCash ? 3 : 2]),
   ])).sort((a, b) => Number(a) - Number(b))
 
   function generateNewBill() {
     if (!companyId) return
     const nextId = String(Math.max(...billIds.map(Number)) + 1)
     setData(old => {
-      const oldInvoiceKey = `${companyId}|${month}|${nextId}`
+      const oldInvoiceKey = billInvoiceKey(companyId, month, nextId, mode)
       if (old.bills[oldInvoiceKey]) return old
       const year = month.slice(0, 4)
-      const sequence = Math.max(old.seq[year] || 0, 174) + 1
+      if (isCash) {
+        const sequence = nextCashSequence(old, year)
+        const invoice = `CASH/${sequence}/${year}`
+        return { ...old, cashSeq: { ...(old.cashSeq || {}), [year]: sequence }, bills: { ...old.bills, [oldInvoiceKey]: invoice } }
+      }
+      const sequence = nextCreditSequence(old, year)
       const invoice = `MAA/${sequence}/${year}`
       return { ...old, prefix: 'MAA', seq: { ...old.seq, [year]: sequence }, bills: { ...old.bills, [oldInvoiceKey]: invoice } }
     })
     setActiveBillId(nextId)
-    setMessage(`Bill ${nextId} generated. Entries added now will belong to this bill.`)
+    setMessage(`${isCash ? 'Cash bill' : 'Bill'} ${nextId} generated. Entries added now will belong to this bill.`)
+  }
+
+  function addCashCustomer(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const name = cashCustomerDraft.name.trim()
+    if (!name) return
+    const registered = data.companies.find(company => company.name.trim().toLowerCase() === name.toLowerCase())
+    if (registered) {
+      setCompanyId(registered.id)
+      setCashCustomerOpen(false)
+      setMessage(`${name} is already in the registered customer list.`)
+      return
+    }
+    const existing = (data.cashCustomers || []).find(customer => customer.name.trim().toLowerCase() === name.toLowerCase())
+    if (existing) {
+      setCompanyId(existing.id)
+      setCashCustomerOpen(false)
+      setMessage(`${name} is already in the cash customer list.`)
+      return
+    }
+    const customer = { ...cashCustomerDraft, id: uid(), name }
+    setData(old => ({ ...old, cashCustomers: [...(old.cashCustomers || []), customer] }))
+    setCompanyId(customer.id)
+    setCashCustomerDraft({ id: '', name: '', addr: '', gst: '' })
+    setCashCustomerOpen(false)
+    setMessage(`${name} added to the customer list.`)
   }
 
   function openInvoiceNumberEditor() {
@@ -217,7 +284,7 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
     event.preventDefault()
     const nextInvoice = invoiceNumberInput.trim()
     if (!companyId || !nextInvoice) return
-    const ownKeys = new Set([invoiceKey, ...(activeBillId === '1' ? [legacyInvoiceKey] : [])])
+    const ownKeys = new Set([invoiceKey, ...(!isCash && activeBillId === '1' ? [legacyInvoiceKey] : [])])
     const duplicate = Object.entries(data.bills).some(([key, value]) => !ownKeys.has(key) && value.trim().toLowerCase() === nextInvoice.toLowerCase())
     if (duplicate) {
       setMessage('That invoice number is already assigned to another bill.')
@@ -225,7 +292,7 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
     }
     setData(old => {
       const bills = { ...old.bills, [invoiceKey]: nextInvoice }
-      if (activeBillId === '1') bills[legacyInvoiceKey] = nextInvoice
+      if (!isCash && activeBillId === '1') bills[legacyInvoiceKey] = nextInvoice
       return { ...old, bills }
     })
     setInvoiceNumberOpen(false)
@@ -252,7 +319,7 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
     if (duplicate && !confirm('This CN number already exists. Save it anyway?')) return
 
     const newEntry: Entry = {
-      id: uid(), co: companyId, month, billId: activeBillId,
+      id: uid(), co: companyId, month, billId: activeBillId, billType: mode,
       cn,
       date: manualEntry.date,
       loc: manualEntry.location.trim(),
@@ -312,24 +379,24 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
     setData(old => {
       const bills = { ...old.bills }
       const billDates = { ...(old.billDates || {}) }
-      const nextInvoiceKey = nextBillId ? `${companyId}|${month}|${nextBillId}` : ''
+      const nextInvoiceKey = nextBillId ? billInvoiceKey(companyId, month, nextBillId, mode) : ''
       const nextInvoice = nextInvoiceKey ? bills[nextInvoiceKey] : undefined
       const nextBillDate = nextInvoiceKey ? billDates[nextInvoiceKey] : undefined
       delete bills[invoiceKey]
       delete billDates[invoiceKey]
-      if (activeBillId === '1') delete bills[legacyInvoiceKey]
+      if (!isCash && activeBillId === '1') delete bills[legacyInvoiceKey]
       if (nextBillId) {
         delete bills[nextInvoiceKey]
         delete billDates[nextInvoiceKey]
         if (nextInvoice) bills[invoiceKey] = nextInvoice
         if (nextBillDate) billDates[invoiceKey] = nextBillDate
-        if (activeBillId === '1' && nextInvoice) bills[legacyInvoiceKey] = nextInvoice
+        if (!isCash && activeBillId === '1' && nextInvoice) bills[legacyInvoiceKey] = nextInvoice
       }
       return {
         ...old,
         billDates,
         entries: old.entries.flatMap(e => {
-          if (e.co !== companyId || e.month !== month) return [e]
+          if (e.co !== companyId || e.month !== month || (e.billType || 'credit') !== mode) return [e]
           const entryBillId = e.billId || '1'
           if (entryBillId === activeBillId) return []
           if (nextBillId && entryBillId === nextBillId) return [{ ...e, billId: activeBillId }]
@@ -363,7 +430,7 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
         if (known.has(cn.toLowerCase())) { skipped++; continue }
         known.add(cn.toLowerCase())
         const dateValue = findValue(row, ['date'])
-        additions.push({ id: uid(), co: companyId, month, billId: activeBillId, cn, date: parseDate(dateValue), loc: String(findValue(row,['location','destination','city','place']) || ''), distance: 0, pcs: Number(findValue(row,['piece','pieces','pcs']) || 1), wt: Number(findValue(row,['weight','wt']) || 0), type: String(findValue(row,['type','cargo']) || ''), amt, pod: false })
+        additions.push({ id: uid(), co: companyId, month, billId: activeBillId, billType: mode, cn, date: parseDate(dateValue), loc: String(findValue(row,['location','destination','city','place']) || ''), distance: 0, pcs: Number(findValue(row,['piece','pieces','pcs']) || 1), wt: Number(findValue(row,['weight','wt']) || 0), type: String(findValue(row,['type','cargo']) || ''), amt, pod: false })
         added++
       }
       if (!additions.length) return old
@@ -374,12 +441,13 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
   }
 
   return <>
-    <PageHead eyebrow="Billing desk" title="Bill entry" subtitle="Add consignments manually or import a spreadsheet."/>
+    <PageHead eyebrow={isCash ? 'Walk-in billing' : 'Billing desk'} title={isCash ? 'Cash bill entry' : 'Bill entry'} subtitle={isCash ? 'Create cash bills using the shared registered customer list.' : 'Add consignments manually or import a spreadsheet.'}/>
     <section className="card"><div className="row">
-      <Field label="Company"><select value={companyId} onChange={e => setCompanyId(e.target.value)}><option value="">Select company</option>{data.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+      <Field label={isCash ? 'Customer' : 'Company'}><select value={companyId} onChange={e => setCompanyId(e.target.value)}><option value="">Select {isCash ? 'customer' : 'company'}</option>{customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+      {isCash && <button type="button" className="btn" onClick={() => setCashCustomerOpen(true)}><Plus size={15}/>Add walk-in customer</button>}
       <Field label="Billing month"><input type="month" value={month} onChange={e => setMonth(e.target.value)}/></Field>
       <Field label="Bill"><select value={activeBillId} onChange={e => setActiveBillId(e.target.value)}>{billIds.map(id => <option key={id} value={id}>Bill {id}</option>)}</select></Field>
-      <button type="button" className="btn" onClick={generateNewBill} disabled={!companyId}>＋ Generate another bill</button>
+      <button type="button" className="btn" onClick={generateNewBill} disabled={!companyId}>＋ Generate another {isCash ? 'cash bill' : 'bill'}</button>
       <span className="tag">{activeInvoice || 'Invoice on first save'}</span>
       <button type="button" className="btn" onClick={openInvoiceNumberEditor} disabled={!companyId}><Pencil size={15}/>Change invoice number</button>
       <button type="button" className="btn danger-btn" onClick={() => { setBillNumberConfirmation(''); setDeleteBillOpen(true) }} disabled={!activeInvoice}><Trash2 size={15}/>Delete bill</button>
@@ -392,7 +460,7 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
         <Field label="No. of pieces"><input type="number" min="1" step="1" value={manualEntry.pieces} onChange={e => setManualEntry({...manualEntry, pieces:e.target.value})}/></Field>
         <Field label="Weight (kg)"><input type="number" min="0" step="0.01" placeholder="0.00" value={manualEntry.weight} onChange={e => setManualEntry({...manualEntry, weight:e.target.value})}/></Field>
         <Field label="Location"><input placeholder="Enter location" value={manualEntry.location} onChange={e => setManualEntry({...manualEntry, location:e.target.value})}/></Field>
-        <Field label="Select company"><select value={companyId} onChange={e => setCompanyId(e.target.value)}><option value="">Select company</option>{data.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+        <Field label={isCash ? 'Select customer' : 'Select company'}><select value={companyId} onChange={e => setCompanyId(e.target.value)}><option value="">Select {isCash ? 'customer' : 'company'}</option>{customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
         <Field label="Amount *"><input required type="number" min="0" step="0.01" placeholder="0.00" value={manualEntry.amount} onChange={e => setManualEntry({...manualEntry, amount:e.target.value})}/></Field>
         <Field label="Cargo type"><input placeholder="Document / Parcel" value={manualEntry.cargoType} onChange={e => setManualEntry({...manualEntry, cargoType:e.target.value})}/></Field>
         <Field label="Invoice number"><input readOnly value={activeInvoice || 'Generated on save'} className="readonly-field"/></Field>
@@ -432,6 +500,12 @@ function EntryPage({ data, setData }: { data: BillingData; setData: React.Dispat
       <p className="subtitle compact">Set the invoice number for {company?.name}, {monthLabel(month)}, Bill {activeBillId}.</p>
       <Field label="Invoice number *"><input required autoComplete="off" value={invoiceNumberInput} onChange={e => setInvoiceNumberInput(e.target.value)} placeholder="MAA/178/2026"/></Field>
       <div className="modal-actions"><button type="button" className="btn" onClick={() => setInvoiceNumberOpen(false)}>Cancel</button><button className="btn primary"><Pencil size={15}/>Save invoice number</button></div>
+    </form></div>}
+    {cashCustomerOpen && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setCashCustomerOpen(false) }}><form className="modal" onSubmit={addCashCustomer}>
+      <div className="modal-head"><h2>Add walk-in customer</h2><button type="button" className="icon-btn" onClick={() => setCashCustomerOpen(false)}><X size={18}/></button></div>
+      <p className="subtitle compact">This customer will be saved in the shared cash customer list for future bills.</p>
+      <div className="form-grid"><Field label="Customer name *"><input required value={cashCustomerDraft.name} onChange={e => setCashCustomerDraft({ ...cashCustomerDraft, name: e.target.value })}/></Field><Field label="Address"><input value={cashCustomerDraft.addr} onChange={e => setCashCustomerDraft({ ...cashCustomerDraft, addr: e.target.value })}/></Field><Field label="GST number"><input value={cashCustomerDraft.gst} onChange={e => setCashCustomerDraft({ ...cashCustomerDraft, gst: e.target.value })}/></Field></div>
+      <div className="modal-actions"><button type="button" className="btn" onClick={() => setCashCustomerOpen(false)}>Cancel</button><button className="btn primary"><Plus size={15}/>Add customer</button></div>
     </form></div>}
   </>
 }
@@ -504,7 +578,7 @@ function numberWords(value: number): string {
   return `${chunk(Math.max(0, Math.floor(value)))} Only`
 }
 
-function billHeader(pdf: jsPDF, company: Company, month: string, page: number, pageCount: number) {
+function billHeader(pdf: jsPDF, company: Company, month: string, page: number, pageCount: number, billType: BillType = 'credit') {
   const width = pdf.internal.pageSize.getWidth()
   pdf.setTextColor(25, 35, 30)
   pdf.setDrawColor(20, 35, 142)
@@ -522,6 +596,7 @@ function billHeader(pdf: jsPDF, company: Company, month: string, page: number, p
   const billMonthStart = (width - billMonthLabelWidth - billMonthGap - billMonthValueWidth) / 2
   pdf.setFont('helvetica', 'normal'); pdf.text(billMonthLabel, billMonthStart, 26)
   pdf.setFont('helvetica', 'bold'); pdf.text(billMonthValue, billMonthStart + billMonthLabelWidth + billMonthGap, 26)
+  pdf.setFontSize(8); pdf.text(billType === 'cash' ? 'CASH BILL' : 'CREDIT BILL', width - 14, 26, { align: 'right' })
   pdf.line(14, 30, width - 14, 30)
   pdf.setFont('helvetica', 'normal'); pdf.setFontSize(7)
   pdf.text(`BRANCH : ${BILL_BRANCH}`, 16, 35)
@@ -540,25 +615,28 @@ function billHeader(pdf: jsPDF, company: Company, month: string, page: number, p
 }
 
 function BillsPage({ data, setData }: { data: BillingData; setData: React.Dispatch<React.SetStateAction<BillingData>> }) {
-  const [companyId, setCompanyId] = useState(data.companies[0]?.id || '')
+  const [companyId, setCompanyId] = useState(data.companies[0]?.id || data.cashCustomers?.[0]?.id || '')
   const [month, setMonth] = useState(new Date().toISOString().slice(0, 7))
   const [activeBillId, setActiveBillId] = useState('1')
+  const [billType, setBillType] = useState<BillType>('credit')
+  const isCash = billType === 'cash'
   const [search, setSearch] = useState('')
-  const company = data.companies.find(c => c.id === companyId)
+  const company = billingCustomer(data, companyId)
+  const customers = isCash ? [...data.companies, ...(data.cashCustomers || [])] : data.companies
   const rows = data.entries
-    .filter(e => e.co === companyId && e.month === month && (e.billId || '1') === activeBillId)
+    .filter(e => e.co === companyId && e.month === month && (e.billType || 'credit') === billType && (e.billId || '1') === activeBillId)
     .sort((a, b) => a.date.localeCompare(b.date))
   const totals = calculateTotals(rows, company)
-  const invoiceKey = `${companyId}|${month}|${activeBillId}`
+  const invoiceKey = billInvoiceKey(companyId, month, activeBillId, billType)
   const legacyInvoiceKey = `${companyId}|${month}`
   const billDate = data.billDates?.[invoiceKey] || defaultBillingDate(month)
-  const invoice = activeBillId === '1'
+  const invoice = !isCash && activeBillId === '1'
     ? (data.bills[legacyInvoiceKey] || data.bills[invoiceKey] || 'Not issued')
     : (data.bills[invoiceKey] || 'Not issued')
   const billIds = Array.from(new Set([
     '1',
-    ...data.entries.filter(e => e.co === companyId && e.month === month).map(e => e.billId || '1'),
-    ...Object.keys(data.bills).filter(key => key.startsWith(`${companyId}|${month}|`)).map(key => key.split('|')[2]),
+    ...data.entries.filter(e => e.co === companyId && e.month === month && (e.billType || 'credit') === billType).map(e => e.billId || '1'),
+    ...Object.keys(data.bills).filter(key => isCash ? key.startsWith(`${companyId}|${month}|cash|`) : key.startsWith(`${companyId}|${month}|`) && key.split('|').length === 3).map(key => key.split('|')[isCash ? 3 : 2]),
   ])).sort((a, b) => Number(a) - Number(b))
 
   function downloadXlsx() {
@@ -582,13 +660,13 @@ function BillsPage({ data, setData }: { data: BillingData; setData: React.Dispat
       styles: { font: 'helvetica', fontSize: 7.5, cellPadding: 1.8, textColor: [30, 35, 32], lineColor: [210, 214, 210], lineWidth: 0.15 },
       headStyles: { fillColor: [255, 255, 255], textColor: [20, 25, 23], fontStyle: 'bold', lineWidth: 0.55, lineColor: [20, 35, 142] },
       columnStyles: { 0: { cellWidth: 10, halign: 'center' }, 1: { cellWidth: 24 }, 2: { cellWidth: 37 }, 3: { cellWidth: 19, halign: 'right' }, 4: { cellWidth: 'auto' }, 5: { cellWidth: 24, halign: 'right' } },
-      didDrawPage: (hook) => billHeader(pdf, company, month, hook.pageNumber, 0),
+      didDrawPage: (hook) => billHeader(pdf, company, month, hook.pageNumber, 0, billType),
     })
 
     let y = (pdf as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 54
     if (y > 218) {
       pdf.addPage()
-      billHeader(pdf, company, month, pdf.getNumberOfPages(), 0)
+      billHeader(pdf, company, month, pdf.getNumberOfPages(), 0, billType)
       y = 58
     } else y += 8
     const width = pdf.internal.pageSize.getWidth()
@@ -624,12 +702,12 @@ function BillsPage({ data, setData }: { data: BillingData; setData: React.Dispat
         if (hook.row.index === rowsSummary.length - 2 && hook.column.index === 2) hook.cell.styles.fontStyle = 'italic'
         if (hook.row.index === rowsSummary.length - 1 && hook.column.index === 2) hook.cell.styles.lineWidth = { top: 0.25 }
       },
-      didDrawPage: (hook) => billHeader(pdf, company, month, hook.pageNumber, 0),
+      didDrawPage: (hook) => billHeader(pdf, company, month, hook.pageNumber, 0, billType),
     })
     let footerY = ((pdf as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? y) + 12
     if (footerY > 260) {
       pdf.addPage()
-      billHeader(pdf, company, month, pdf.getNumberOfPages(), 0)
+      billHeader(pdf, company, month, pdf.getNumberOfPages(), 0, billType)
       footerY = 60
     }
     pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8); pdf.setTextColor(25, 35, 30)
@@ -649,17 +727,27 @@ function BillsPage({ data, setData }: { data: BillingData; setData: React.Dispat
   function emailBill() {
     if (!company || !rows.length) return
     downloadBillPdf()
-    const subject = `${invoice} - ${company.name} - ${monthLabel(month)}`
+    const subject = `${invoice} - ${company.name} - ${monthLabel(month)} ${isCash ? 'Cash' : 'Credit'} Bill`
     const body = `Please attach the downloaded bill PDF before sending. Send from ${BILL_EMAIL_SENDER}.`
     window.location.href = `mailto:${BILL_EMAIL_RECIPIENTS.join(',')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
   }
 
-  const visible = data.entries.filter(e => !search || e.cn.toLowerCase().includes(search.toLowerCase()) || data.companies.find(c => c.id === e.co)?.name.toLowerCase().includes(search.toLowerCase()))
+  const visible = data.entries.filter(e => !search || e.cn.toLowerCase().includes(search.toLowerCase()) || billingCustomer(data, e.co)?.name.toLowerCase().includes(search.toLowerCase()))
   return <>
     <PageHead eyebrow="Invoice desk" title="Bills &amp; invoices" subtitle="Review totals and export or print a monthly bill."/>
-    <section className="card"><div className="row"><Field label="Company"><select value={companyId} onChange={e => { setCompanyId(e.target.value); setActiveBillId('1') }}><option value="">Select company</option>{data.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field><Field label="Billing month"><input type="month" value={month} onChange={e => { setMonth(e.target.value); setActiveBillId('1') }}/></Field><Field label="Bill"><select value={activeBillId} onChange={e => setActiveBillId(e.target.value)}>{billIds.map(id => <option key={id} value={id}>Bill {id}</option>)}</select></Field><Field label="Bill date"><input type="date" value={billDate} onChange={e => setData(old => ({ ...old, billDates: { ...(old.billDates || {}), [invoiceKey]: e.target.value } }))}/></Field><div className="actions bill-actions"><button className="btn" onClick={() => window.print()}><Printer size={16}/>Print</button><button className="btn primary" onClick={downloadBillPdf} disabled={!rows.length}><Download size={16}/>Download bill PDF</button><button className="btn" onClick={emailBill} disabled={!rows.length}><Mail size={16}/>Email bill</button><button className="btn" onClick={downloadXlsx} disabled={!rows.length}><Download size={16}/>Download xlsx</button></div></div><p className="subtitle compact">Choose the bill date before printing or downloading. Email opens a draft to {BILL_EMAIL_RECIPIENTS.join(', ')}. Attach the downloaded PDF and send from {BILL_EMAIL_SENDER}.</p></section>
+    <section className="card">
+      <div className="row">
+        <Field label="Bill type"><select value={billType} onChange={e => { setBillType(e.target.value as BillType); setActiveBillId('1') }}><option value="credit">Credit bill</option><option value="cash">Cash bill</option></select></Field>
+        <Field label="Customer"><select value={companyId} onChange={e => { setCompanyId(e.target.value); setActiveBillId('1') }}><option value="">Select customer</option>{customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+        <Field label="Billing month"><input type="month" value={month} onChange={e => { setMonth(e.target.value); setActiveBillId('1') }}/></Field>
+        <Field label="Bill"><select value={activeBillId} onChange={e => setActiveBillId(e.target.value)}>{billIds.map(id => <option key={id} value={id}>Bill {id}</option>)}</select></Field>
+        <Field label="Bill date"><input type="date" value={billDate} onChange={e => setData(old => ({ ...old, billDates: { ...(old.billDates || {}), [invoiceKey]: e.target.value } }))}/></Field>
+        <div className="actions bill-actions"><button className="btn" onClick={() => window.print()}><Printer size={16}/>Print</button><button className="btn primary" onClick={downloadBillPdf} disabled={!rows.length}><Download size={16}/>{isCash ? 'Download cash bill PDF' : 'Download credit bill PDF'}</button><button className="btn" onClick={emailBill} disabled={!rows.length}><Mail size={16}/>Email bill</button><button className="btn" onClick={downloadXlsx} disabled={!rows.length}><Download size={16}/>Download xlsx</button></div>
+      </div>
+      <p className="subtitle compact">Select credit or cash bills to preview, print, email, or download. The customer list includes registered companies and stays shared with Cash bill entry.</p>
+    </section>
     {company && rows.length ? <article className="bill">
-      <div className="bill-page-heading"><b>D T D C</b><span>MAA SARADA INTERNATIONAL</span><div>BILL FOR THE MONTH OF <strong>{monthLabel(month)}</strong></div></div>
+      <div className="bill-page-heading"><b>D T D C</b><span>MAA SARADA INTERNATIONAL</span><div>{isCash ? 'CASH BILL' : 'CREDIT BILL'} · BILL FOR THE MONTH OF <strong>{monthLabel(month)}</strong></div></div>
       <div className="bill-parties"><section className="bill-branch"><b>BRANCH : {BILL_BRANCH}</b><span>{BILL_ADDRESS}</span><span>PHONE : {BILL_PHONE}</span><strong>GSTIN - {BILL_GSTIN}</strong></section><section className="bill-buyer"><span>Buyer's Name</span><b>{company.name}</b><span>{company.addr}</span><strong>GSTIN - {company.gst || '—'}</strong></section></div>
       <div className="bill-table-wrap"><table className="bill-table"><thead><tr><th>SL</th><th>DATE</th><th>CONSIGN NO.</th><th>WEIGHT</th><th>DESTINATION</th><th>AMOUNT</th></tr></thead><tbody>{rows.map((e,i)=><tr key={e.id}><td>{i+1}</td><td>{dateLabel(e.date)}</td><td>{e.cn}</td><td>{Number(e.wt || 0).toFixed(3)}</td><td>{e.loc || ''}</td><td>{Number(e.amt || 0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})}</td></tr>)}</tbody></table></div>
       <div className="bill-summary">
@@ -761,7 +849,7 @@ function ReportsPage({ data }: { data: BillingData }) {
   const monthEntries = data.entries.filter(e => e.month === month && (!companyId || e.co === companyId))
   const companyIds = Array.from(new Set(monthEntries.map(e => e.co)))
   const rows = companyIds.map(id => {
-    const company = data.companies.find(c => c.id === id)
+    const company = billingCustomer(data, id)
     const entries = monthEntries.filter(e => e.co === id)
     const totals = calculateTotals(entries, company)
     return { company, entries: entries.length, ...totals }
@@ -784,7 +872,7 @@ function ReportsPage({ data }: { data: BillingData }) {
     pdf.setFont('helvetica', 'normal')
     pdf.setFontSize(11)
     pdf.text(`${monthLabel(month)} Monthly Billing Report`, 14, 24)
-    pdf.text(companyId ? `Company: ${data.companies.find(c => c.id === companyId)?.name || ''}` : 'Company: All companies', 14, 30)
+    pdf.text(companyId ? `Customer: ${billingCustomer(data, companyId)?.name || ''}` : 'Customer: All customers', 14, 30)
 
     autoTable(pdf, {
       startY: 36,
@@ -828,7 +916,7 @@ function ReportsPage({ data }: { data: BillingData }) {
     <PageHead eyebrow="Monthly summary" title="Reports" subtitle="View company-wise billing totals for a selected month." action={<div className="actions"><button className="btn" onClick={() => window.print()}><Printer size={16}/>Print</button><button className="btn" onClick={downloadPdfReport} disabled={!rows.length}><Download size={16}/>Download PDF</button><button className="btn primary" onClick={downloadReport} disabled={!rows.length}><Download size={16}/>Download XLSX</button></div>}/>
     <section className="card"><div className="row">
       <Field label="Billing month"><input type="month" value={month} onChange={e => setMonth(e.target.value)}/></Field>
-      <Field label="Company"><select value={companyId} onChange={e => setCompanyId(e.target.value)}><option value="">All companies</option>{data.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+      <Field label="Customer"><select value={companyId} onChange={e => setCompanyId(e.target.value)}><option value="">All customers</option>{[...data.companies, ...(data.cashCustomers || [])].map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
     </div></section>
     <section className="card">
       <div className="head"><h2>{monthLabel(month)} report</h2><span className="tag">{rows.length} companies · {grand.entries} consignments</span></div>

@@ -191,6 +191,7 @@ declare
   bill_number_value text;
   bill_key_value text;
   invoice_value text;
+  bill_type_value text;
 begin
   delete from public.bill_entries where entry_id is not null;
   delete from public.bill_records where bill_key is not null;
@@ -211,12 +212,26 @@ begin
     );
   end loop;
 
+  for company in
+    select value from jsonb_array_elements(coalesce(new.data->'cashCustomers', '[]'::jsonb))
+  loop
+    insert into public.billing_companies (
+      company_id, customer_code, company_name, address, gstin, phone,
+      fuel_percent, tax_percent, is_igst
+    ) values (
+      company->>'id', '', coalesce(company->>'name', ''), coalesce(company->>'addr', ''),
+      coalesce(company->>'gst', ''), '', 0, 18, false
+    );
+  end loop;
+
   for bill in
     select key, value from jsonb_each(coalesce(new.data->'bills', '{}'::jsonb))
   loop
     company_id_value := split_part(bill.key, '|', 1);
     month_value := split_part(bill.key, '|', 2);
+    bill_type_value := split_part(bill.key, '|', 3);
     bill_number_value := case
+      when bill_type_value = 'cash' then 'cash-' || coalesce(nullif(split_part(bill.key, '|', 4), ''), '1')
       when array_length(string_to_array(bill.key, '|'), 1) > 2 then split_part(bill.key, '|', 3)
       else '1'
     end;
@@ -235,14 +250,18 @@ begin
   loop
     company_id_value := entry->>'co';
     month_value := entry->>'month';
-    bill_number_value := coalesce(nullif(entry->>'billId', ''), '1');
+    bill_type_value := coalesce(nullif(entry->>'billType', ''), 'credit');
+    bill_number_value := case
+      when bill_type_value = 'cash' then 'cash-' || coalesce(nullif(entry->>'billId', ''), '1')
+      else coalesce(nullif(entry->>'billId', ''), '1')
+    end;
     bill_key_value := company_id_value || '|' || month_value || '|' || bill_number_value;
 
     if exists (select 1 from public.billing_companies where company_id = company_id_value) then
-      invoice_value := coalesce(
-        new.data->'bills'->>bill_key_value,
-        new.data->'bills'->>(company_id_value || '|' || month_value)
-      );
+      invoice_value := case
+        when bill_type_value = 'cash' then new.data->'bills'->>(company_id_value || '|' || month_value || '|cash|' || coalesce(nullif(entry->>'billId', ''), '1'))
+        else coalesce(new.data->'bills'->>bill_key_value, new.data->'bills'->>(company_id_value || '|' || month_value))
+      end;
       insert into public.bill_records (bill_key, company_id, billing_month, bill_number, invoice_number)
       values (bill_key_value, company_id_value, month_value, bill_number_value, invoice_value)
       on conflict (bill_key) do update set invoice_number = coalesce(excluded.invoice_number, public.bill_records.invoice_number);
